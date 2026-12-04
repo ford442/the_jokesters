@@ -222,13 +222,11 @@ export async function runAllBenchmarks(
   }
 
   // Calculate overall result
-  result.passed = result.violations.filter(v => 
-    v.test !== 'FPS' && v.test !== 'Memory' && v.test !== 'TTS' && v.test !== 'LLM'
-  ).length === 0 &&
-  (result.fps?.passed ?? true) &&
-  (result.memory?.passed ?? true) &&
-  (result.tts?.passed ?? true) &&
-  (result.llm?.passed ?? true);
+  result.passed = result.violations.length === 0 &&
+    result.fps?.passed === true && result.fps.totalFrames > 0 &&
+    result.memory?.passed === true && result.memory.samples > 0 &&
+    result.tts?.passed === true && result.tts.iterations > 0 &&
+    result.llm?.passed === true && result.llm.iterations > 0;
 
   const endTime = performance.now();
   result.duration = `${((endTime - startTime) / 1000).toFixed(2)}s`;

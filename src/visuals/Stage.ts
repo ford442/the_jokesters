@@ -24,6 +24,7 @@ import { PropRig } from './kits/propRig';
 import { shouldDisableShadows } from './kits/shadowPolicy';
 import type { PropAction } from './propCatalog';
 import { resolveStageKitId, type StageKitId } from './stageKitIds';
+import { StageRecovery, type StageRecoveryState } from './stageRecovery';
 
 /**
  * Minimal renderer surface shared by THREE.WebGLRenderer and the WebGPURenderer
@@ -52,6 +53,8 @@ export interface StageOptions {
      * (tests, one-off stages) — without it the caller must call `dispose()`.
      */
     scope?: Scope;
+    /** Reports recoverable canvas loss/restoration; unrelated to the LLM's GPU device. */
+    onRecoveryStateChange?: (state: StageRecoveryState) => void;
 }
 
 /** Stage positions for the five performers, left to right. */
@@ -89,6 +92,7 @@ export class Stage {
     private renderer: SceneRenderer | null = null;
     /** Owns the rAF loop and window listeners; disposed by `dispose()`. */
     private readonly lifetime = new Scope();
+    private readonly recovery: StageRecovery;
     private renderingAsync = false; // guards against overlapping WebGPU frames
     private actors: Map<string, StageActor> = new Map();
     private actorKinds: Map<string, 'primitive' | 'vrm'> = new Map();
@@ -133,6 +137,14 @@ export class Stage {
     public getMaxFps(): number {
         return this.maxFps;
     }
+
+    public capturePlaybackGuard(): () => boolean {
+        return this.recovery.capturePlaybackGuard();
+    }
+
+    public invalidatePlayback(): void {
+        this.recovery.invalidatePlayback();
+    }
     private fpsWindow: number[] = [];
     private shadowsDropped = false;
 
@@ -140,6 +152,10 @@ export class Stage {
         this.canvas = canvas;
         this.glContext = options.context;
         this.requestedMode = options.rendererMode ?? 'webgl';
+        this.recovery = new StageRecovery(this.lifetime, canvas, document, (state) => {
+            this.lastFrameMs = 0;
+            options.onRecoveryStateChange?.(state);
+        });
 
         this.scene = new THREE.Scene();
         this.scene.background = new THREE.Color(0x1a1a2e); // Dark blueish
@@ -171,6 +187,7 @@ export class Stage {
      * @returns the renderer mode actually in use.
      */
     public async initRenderer(): Promise<RendererMode> {
+        if (this.lifetime.disposed) throw new Error('Stage was disposed before renderer initialization.');
         if (this.requestedMode === 'webgpu') {
             try {
                 const { WebGPURenderer } = await import('three/webgpu');
@@ -180,6 +197,10 @@ export class Stage {
                     alpha: true,
                 });
                 await renderer.init();
+                if (this.lifetime.disposed) {
+                    renderer.dispose();
+                    throw new Error('Stage was disposed during renderer initialization.');
+                }
                 renderer.setSize(window.innerWidth, window.innerHeight);
                 renderer.shadowMap.enabled = true;
                 this.renderer = renderer;
@@ -187,6 +208,7 @@ export class Stage {
                 console.log('[Stage] Renderer: WebGPU (opt-in). Note: shares the GPU with LLM inference.');
                 return this.activeMode;
             } catch (err) {
+                if (this.lifetime.disposed) throw err;
                 console.warn(
                     '[Stage] WebGPU renderer init failed — falling back to WebGL2:',
                     (err as Error)?.message ?? err,
@@ -691,6 +713,7 @@ export class Stage {
      */
     public async dispose(): Promise<void> {
         if (this.lifetime.disposed) return;
+        this.invalidatePlayback();
         await this.lifetime.dispose();
         this.afterRenderHooks.clear();
         this.lipSync = null;
@@ -713,6 +736,7 @@ export class Stage {
     }
 
     private renderFrame() {
+        if (this.recovery.paused || this.lifetime.disposed) return;
         const nowMs = performance.now();
         if (this.maxFps > 0 && this.lastFrameMs !== 0 && nowMs - this.lastFrameMs < 1000 / this.maxFps - 1) return;
         const rawDt = this.lastFrameMs === 0 ? 0.016 : (nowMs - this.lastFrameMs) / 1000;

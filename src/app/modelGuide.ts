@@ -137,8 +137,8 @@ export function recommendModels(
       primary: qwenUltra,
       safeFallback: cpuGguf,
       primaryReason: noAdapter
-        ? 'WebGPU is in this browser, but no GPU adapter is available. Qwen 0.5B runs on the CPU (WASM) — a small download and slower than GPU, but it works.'
-        : 'This browser has no WebGPU. Qwen 0.5B runs on the CPU (WASM) — a small download and slower than GPU, but it works.',
+        ? 'WebGPU is in this browser, but no GPU adapter is available. Qwen 0.5B runs on the CPU (WASM), slower than GPU. Its download size is not peak RAM; runtime buffers and context need additional memory.'
+        : 'This browser has no WebGPU. Qwen 0.5B runs on the CPU (WASM), slower than GPU. Its download size is not peak RAM; runtime buffers and context need additional memory.',
       fallbackReason:
         'Vicuna 7B via llama.cpp (CPU) is a much bigger download (~3.8 GB) and very slow — only if you want richer replies and can wait.',
       device,
@@ -338,7 +338,14 @@ export function getSmallerFallbackFor(
 }
 
 export function downloadBlurb(preset: BlessedPreset): string {
-  return `What gets downloaded? ${formatDownloadSize(preset.downloadMB)} model weights (cached in this browser after the first load). ~${Math.round(preset.vramMB / 1024 * 10) / 10 || '<1'} GB VRAM at runtime.`
+  const download = `What gets downloaded? ${formatDownloadSize(preset.downloadMB)} model weights (cached in this browser after the first load).`
+  if (preset.engine === 'transformers') {
+    return `${download} CPU/WASM uses system RAM, not VRAM. Previous release testing observed ~4–5 GB renderer RAM with voice; actual peak varies and needs remeasurement. GPU memory estimates do not apply to CPU mode.`
+  }
+  if (preset.engine === 'llamacpp' && !preset.needsWebGPU) {
+    return `${download} Runs in system RAM, not VRAM; allow additional RAM for runtime buffers and context beyond the weights.`
+  }
+  return `${download} ~${Math.round(preset.vramMB / 1024 * 10) / 10 || '<1'} GB VRAM at runtime.`
 }
 
 export { formatDownloadSize, getBlessedPreset, BLESSED_PRESETS }

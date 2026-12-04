@@ -7,4 +7,16 @@
   Header onsuccess unset Cross-Origin-Embedder-Policy
   Header always set Cross-Origin-Opener-Policy "same-origin"
   Header always set Cross-Origin-Embedder-Policy "credentialless"
+
+  # Mutable release metadata, shell and unversioned WASM must check for updates.
+  <FilesMatch "(?i)\.(?:html?|m?js|css|json|webmanifest|wasm)$">
+    Header onsuccess unset Cache-Control
+    Header always set Cache-Control "no-cache, must-revalidate"
+  </FilesMatch>
+
+  # Vite content hashes only. Unhashed assets (especially ORT WASM) are not immutable.
+  <FilesMatch "-[A-Za-z0-9_-]{8}\.(?:js|css|woff2?|png|jpe?g|svg|webp)$">
+    Header onsuccess unset Cache-Control
+    Header always set Cache-Control "public, max-age=31536000, immutable" "expr=%{REQUEST_URI} =~ m#/assets/[^/]+-[A-Za-z0-9_-]{8}\.(?:js|css|woff2?|png|jpe?g|svg|webp)$#"
+  </FilesMatch>
 </IfModule>

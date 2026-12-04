@@ -476,10 +476,31 @@ class QualityGate {
 | **Total** | **~4.8 GB** |
 | **Headroom** | **~3.2 GB** |
 
-> **Rendering vs. inference split:** LLM inference always runs on WebGPU, while
+> **Rendering vs. inference split:** LLM inference uses WebGPU or an explicit CPU/WASM fallback, while
 > the Three.js avatar/stage rendering defaults to **WebGL2** (universal, easy to
 > debug, no VRAM contention) with an **opt-in WebGPU** renderer. See
 > [`docs/RENDERING.md`](./RENDERING.md) for the toggle and rationale.
+
+### Transformers.js worker lifecycle
+
+`TransformersEngineAdapter` sends typed, request-ID-scoped RPC messages to
+`worker/transformers.worker.ts`. Model loading, tokenizer access, and ONNX generation
+stay in the worker; progress, streamed text, resolved device, and errors return as
+serializable events. CPU/WASM uses system RAM, not the launch preset's GPU VRAM
+estimate. Download size is not peak RAM. Previous release testing observed
+~4–5 GB renderer RAM with voice; actual peak varies and needs remeasurement.
+No new peak-RAM or throughput measurement is claimed by this worker change.
+`onUsage` receives prompt and completion counts from the streamer's actual token
+IDs, plus first-token latency and decode throughput when enough tokens were
+generated. These are never inferred from text chunk counts or re-tokenized output.
+
+Interrupt first requests cooperative stopping. If the worker cannot respond within
+500 ms (for example during CPU-bound WASM execution), it is terminated; the next
+turn reloads the configured model from the browser cache when available. Normal
+teardown disposes the pipeline's ONNX sessions before terminating the worker, with
+a 1 s bound. Worker failures reject pending calls, and stale replies cannot reach
+a replacement session. Synchronous `countTokens` returns `null`; use
+`countTokensAsync` for the worker-owned tokenizer.
 
 ### Optimizations
 

@@ -1,192 +1,142 @@
 #!/usr/bin/env node
-/**
- * CI Performance Test Runner
- * 
- * Runs performance benchmarks in CI environment and exits with error code
- * if any thresholds are exceeded.
- * 
- * Usage:
- *   npx tsx tests/perf/ci-runner.ts [options]
- * 
- * Options:
- *   --duration=quick|ci|full    Test duration (default: ci)
- *   --format=json|console       Output format (default: json in CI, console locally)
- *   --output=PATH              Output file path
- *   --thresholds=PATH          Custom perf-budget.json path
- *   --skip-fps                 Skip FPS benchmark
- *   --skip-memory              Skip memory leak test
- *   --skip-tts                 Skip TTS latency benchmark
- *   --skip-llm                 Skip LLM throughput benchmark
- */
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { preview } from 'vite';
+import { chromium } from 'playwright';
+import { calculateGate, REQUIRED_SUITES, type BrowserReport } from './strictResults';
+import { sanitizeEvidence, sanitizeNetworkText, sanitizeNetworkUrl } from './networkEvidence';
 
-import './setup-env'; // Mock browser environment
-import { runAllBenchmarks, isCI } from './index';
-import type { BenchmarkSuiteResult } from './index';
-import * as fs from 'fs';
-import * as path from 'path';
-
-interface CLIOptions {
-  duration: 'quick' | 'ci' | 'full';
-  format: 'json' | 'console';
-  output?: string;
-  thresholds?: string;
-  include: Array<'fps' | 'memory' | 'tts' | 'llm'>;
-}
-
-function parseArgs(): CLIOptions {
-  const args = process.argv.slice(2);
-  // Default to only memory test in Node environment (others require browser)
-  const defaultInclude: Array<'fps' | 'memory' | 'tts' | 'llm'> =
-    typeof window === 'undefined' ? ['memory'] : ['fps', 'memory', 'tts', 'llm'];
-
-  const options: CLIOptions = {
-    duration: 'ci',
-    format: isCI() ? 'json' : 'console',
-    include: defaultInclude
-  };
-
-  for (const arg of args) {
-    if (arg.startsWith('--duration=')) {
-      const value = arg.split('=')[1] as CLIOptions['duration'];
-      if (['quick', 'ci', 'full'].includes(value)) {
-        options.duration = value;
-      }
-    } else if (arg.startsWith('--format=')) {
-      const value = arg.split('=')[1] as CLIOptions['format'];
-      if (['json', 'console'].includes(value)) {
-        options.format = value;
-      }
-    } else if (arg.startsWith('--output=')) {
-      options.output = arg.split('=')[1];
-    } else if (arg.startsWith('--thresholds=')) {
-      options.thresholds = arg.split('=')[1];
-    } else if (arg === '--skip-fps') {
-      options.include = options.include.filter(i => i !== 'fps');
-    } else if (arg === '--skip-memory') {
-      options.include = options.include.filter(i => i !== 'memory');
-    } else if (arg === '--skip-tts') {
-      options.include = options.include.filter(i => i !== 'tts');
-    } else if (arg === '--skip-llm') {
-      options.include = options.include.filter(i => i !== 'llm');
-    } else if (arg === '--help' || arg === '-h') {
-      printHelp();
-      process.exit(0);
-    }
-  }
-
-  return options;
-}
-
-function printHelp(): void {
-  console.log(`
-The Jokesters - Performance Test CI Runner
-
-Usage: npx tsx tests/perf/ci-runner.ts [options]
-
-Options:
-  --duration=quick|ci|full    Test duration (default: ci)
-  --format=json|console       Output format (default: json in CI)
-  --output=PATH              Output file path for results
-  --thresholds=PATH          Path to custom perf-budget.json
-  --skip-fps                 Skip FPS benchmark
-  --skip-memory              Skip memory leak test
-  --skip-tts                 Skip TTS latency benchmark
-  --skip-llm                 Skip LLM throughput benchmark
-  --help, -h                 Show this help
-
-Exit Codes:
-  0  All benchmarks passed
-  1  One or more benchmarks failed
-  2  Execution error
-`);
-}
-
-function loadThresholds(thresholdsPath: string): any {
-  try {
-    const content = fs.readFileSync(thresholdsPath, 'utf-8');
-    return JSON.parse(content);
-  } catch (e) {
-    console.error(`Failed to load thresholds from ${thresholdsPath}:`, e);
-    return null;
-  }
-}
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const artifactDir = path.join(root, 'release-evidence/perf-dist');
+const report: BrowserReport = { environment: {}, suites: {}, errors: [] };
+let output = path.join(root, 'perf-results.json');
 
 async function main(): Promise<void> {
-  const options = parseArgs();
-  
-  console.log('The Jokesters - Performance Test CI Runner');
-  console.log('=========================================\n');
-  
-  console.log(`Duration: ${options.duration}`);
-  console.log(`Format: ${options.format}`);
-  console.log(`Include: ${options.include.join(', ')}`);
-  if (options.output) console.log(`Output: ${options.output}`);
-  if (options.thresholds) console.log(`Thresholds: ${options.thresholds}`);
-  console.log('');
-
-  // Load custom thresholds if provided
-  if (options.thresholds) {
-    const thresholds = loadThresholds(options.thresholds);
-    if (thresholds) {
-      console.log(`Loaded thresholds from ${options.thresholds}`);
-      // Store for benchmarks to use
-      process.env.PERF_BUDGET_PATH = path.resolve(options.thresholds);
-    }
-  }
-
-  let result: BenchmarkSuiteResult;
-  
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  let server: Awaited<ReturnType<typeof preview>> | undefined;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
-    result = await runAllBenchmarks({
-      duration: options.duration,
-      output: options.format,
-      outputPath: options.output,
-      failOnViolation: true,
-      include: options.include
+    let duration: 'quick' | 'ci' | 'full' = 'ci';
+    let format = 'console';
+    let thresholdsPath = path.join(root, 'perf-budget.json');
+    let injectFailure: string | undefined;
+    for (const arg of process.argv.slice(2)) {
+      const [key, ...parts] = arg.split('=');
+      const value = parts.join('=');
+      if (key === '--output' && value) output = path.resolve(root, value);
+      else if (key === '--duration' && ['quick', 'ci', 'full'].includes(value)) duration = value as typeof duration;
+      else if (key === '--format' && ['json', 'console'].includes(value)) format = value;
+      else if (key === '--thresholds' && value) thresholdsPath = path.resolve(root, value);
+      else if (key === '--inject-failure' && REQUIRED_SUITES.some(name => name === value)) injectFailure = value;
+      else throw new Error(`Unknown/invalid argument ${arg}; all four suites are mandatory (no --skip flags)`);
+    }
+    await access(path.join(artifactDir, 'tests/perf/browser-runner.html'));
+    const budget = JSON.parse(await readFile(thresholdsPath, 'utf8')).thresholds;
+    const thresholds = {
+      fps: budget.fps.min, memory: budget.memoryLeak.maxHeapGrowthMB,
+      tts: budget.ttsLatency.max, llm: budget.llmTokensPerSec.min,
+    };
+    const engine = process.env.PERF_ENGINE ?? 'mlc';
+    if (engine !== 'mlc' && engine !== 'transformers') throw new Error('PERF_ENGINE must be mlc or transformers (CPU/WASM)');
+    const renderDurationMs = process.env.PERF_RENDER_DURATION_MS === undefined ? undefined : Number(process.env.PERF_RENDER_DURATION_MS);
+    if (renderDurationMs !== undefined && (!Number.isFinite(renderDurationMs) || renderDurationMs < 1000)) {
+      throw new Error('PERF_RENDER_DURATION_MS must be at least 1000');
+    }
+    if (Object.values(thresholds).some(value => typeof value !== 'number' || !Number.isFinite(value) || value <= 0)) {
+      throw new Error('Invalid performance thresholds');
+    }
+    // PERF_BENCHMARK=1 adds an entry to the application's actual production
+    // graph. Never build or measure a separate source-only/dev-server version.
+    server = await preview({
+      root, logLevel: 'warn',
+      build: { outDir: artifactDir },
+      preview: {
+        host: '127.0.0.1', port: 4179, strictPort: true,
+        headers: {
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'credentialless',
+        },
+      },
     });
-  } catch (e) {
-    console.error('\n❌ Fatal error running benchmarks:', e);
-    process.exit(2);
-  }
-
-  // Output summary for CI
-  if (isCI()) {
-    console.log('\n::group::Performance Test Summary');
-    console.log(`passed=${result.passed}`);
-    console.log(`duration=${result.duration}`);
-    if (result.fps) {
-      console.log(`fps.p95=${result.fps.p95FPS.toFixed(2)}`);
-      console.log(`fps.passed=${result.fps.passed}`);
-    }
-    if (result.memory) {
-      console.log(`memory.growth=${result.memory.growthMB.toFixed(2)}`);
-      console.log(`memory.passed=${result.memory.passed}`);
-    }
-    if (result.tts) {
-      console.log(`tts.p95=${result.tts.p95Latency.toFixed(2)}`);
-      console.log(`tts.passed=${result.tts.passed}`);
-    }
-    if (result.llm) {
-      console.log(`llm.p95=${result.llm.p95TokensPerSec.toFixed(2)}`);
-      console.log(`llm.passed=${result.llm.passed}`);
-    }
-    console.log('::endgroup::');
-
-    // GitHub Actions annotations
-    for (const violation of result.violations) {
-      console.log(`::error::Performance violation: ${violation.test}.${violation.metric} - expected ${violation.expected}, got ${violation.actual}`);
-    }
-  }
-
-  // Exit with appropriate code
-  if (result.passed) {
-    console.log('\n✅ All performance benchmarks passed!');
-    process.exit(0);
-  } else {
-    console.log('\n❌ One or more performance benchmarks failed!');
-    console.log(`   Violations: ${result.violations.length}`);
-    process.exit(1);
+    browser = await chromium.launch({
+      headless: true,
+      executablePath: process.env.PERF_BROWSER_EXECUTABLE || undefined,
+      args: [
+        '--enable-precise-memory-info',
+        ...(process.env.PERF_SOFTWARE_RENDERING === '1' ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : []),
+      ],
+    });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Network.enable');
+    await cdp.send('Performance.enable');
+    let visit = 'cold benchmark + workloads';
+    const transfers: Array<Record<string, unknown>> = [];
+    const requests = new Map<string, Record<string, unknown>>();
+    cdp.on('Network.responseReceived', event => {
+      requests.set(event.requestId, {
+        visit, url: sanitizeNetworkUrl(event.response.url), status: event.response.status,
+        fromDiskCache: event.response.fromDiskCache ?? false,
+        fromServiceWorker: event.response.fromServiceWorker ?? false,
+      });
+    });
+    cdp.on('Network.loadingFinished', event => {
+      const response = requests.get(event.requestId);
+      if (response) transfers.push({ ...response, encodedDataLength: event.encodedDataLength });
+    });
+    page.on('pageerror', error => report.errors.push(sanitizeNetworkText(`Uncaught browser error: ${error.message}`)));
+    page.on('console', message => {
+      if (message.type() === 'error') report.errors.push(sanitizeNetworkText(`Browser console: ${message.text()}`));
+    });
+    page.on('requestfailed', request => report.errors.push(sanitizeNetworkText(`Request failed: ${request.url()} (${request.failure()?.errorText})`)));
+    page.on('response', response => {
+      if (response.status() >= 400) report.errors.push(`HTTP ${response.status()}: ${sanitizeNetworkUrl(response.url())}`);
+    });
+    const benchmarkUrl = new URL(`${server.config.base}tests/perf/browser-runner.html`, 'http://127.0.0.1:4179');
+    const response = await page.goto(benchmarkUrl.href, { waitUntil: 'load' });
+    if (!response?.ok()) throw new Error('Production benchmark entry did not load');
+    await page.waitForFunction(() => typeof window.runPerformanceGate === 'function', { timeout: 30_000 });
+    const timeoutMs = Number(process.env.PERF_TIMEOUT_MS ?? 1_200_000);
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error('PERF_TIMEOUT_MS must be positive');
+    const result = await Promise.race([
+      page.evaluate(options => window.runPerformanceGate(options), {
+        duration, hardware: process.env.PERF_HARDWARE === '1', engine: engine as 'mlc' | 'transformers', renderDurationMs,
+        modelId: process.env.PERF_MODEL_ID ?? '',
+        ttsModelPath: process.env.PERF_TTS_MODEL_PATH ?? '',
+        injectFailure, thresholds,
+      }),
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error(`Benchmark timed out after ${timeoutMs} ms`)), timeoutMs);
+      }),
+    ]);
+    report.environment = result.environment;
+    report.suites = result.suites;
+    report.errors.push(...result.errors);
+    report.environment.duration = duration;
+    report.environment.browserVersion = browser.version();
+    report.environment.cdpMetrics = (await cdp.send('Performance.getMetrics')).metrics;
+    report.environment.memoryLimitation = 'CDP JS heap/document metrics are not total browser process, worker WASM, or GPU memory';
+    visit = 'warm benchmark entry only (not inference)';
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForFunction(() => typeof window.runPerformanceGate === 'function', { timeout: 30_000 });
+    report.environment.resourceTransfers = transfers;
+    report.environment.warmVisitScope = 'Same browser profile, benchmark shell reload only; not a second application/model inference run';
+    if (format !== 'json') console.log('Production browser measurements:', sanitizeEvidence(report.suites));
+  } catch (error) {
+    report.errors.push(String(error));
+  } finally {
+    if (timeout) clearTimeout(timeout);
+    try { await browser?.close(); } catch (error) { report.errors.push(`Browser cleanup: ${error}`); }
+    try {
+      if (server) await new Promise<void>((resolve, reject) => server!.httpServer.close(error => error ? reject(error) : resolve()));
+    } catch (error) { report.errors.push(`Server cleanup: ${error}`); }
+    const result = sanitizeEvidence({ ...report, ...calculateGate(report), timestamp: new Date().toISOString() });
+    await mkdir(path.dirname(output), { recursive: true });
+    await writeFile(output, JSON.stringify(result, null, 2) + '\n');
+    console.log(JSON.stringify(result, null, 2));
+    process.exitCode = calculateGate(report).passed ? 0 : 1;
   }
 }
 
-void main();
+void main().catch(error => { console.error(sanitizeNetworkText(String(error))); process.exitCode = 1; });

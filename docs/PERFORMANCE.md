@@ -1,325 +1,109 @@
 # Performance Guardrails
 
-This document describes the automated performance guardrails for The Jokesters application.
+The release performance gate measures **production-built browser code**, not Node
+browser mocks. See [the runner guide](../tests/perf/README.md) for prerequisites
+and configuration.
 
-## Overview
+| Metric | Threshold | Actual measurement |
+|---|---|---|
+| FPS | ≥30 | Fifth-percentile FPS during real Three.js Stage rendering |
+| JS heap growth | ≤50 MB | Chromium main-page heap growth during rendering |
+| TTS latency | ≤50 ms | 95th-percentile real Supertonic worker synthesis |
+| LLM throughput | ≥40 tok/sec | Mean engine-reported decode tokens/sec |
 
-The performance test suite monitors four critical metrics:
+Thresholds are loaded from `perf-budget.json`; no CI tolerance is silently
+applied. Rendering/heap checks are not claims of complete application, GPU, or
+worker/WASM memory coverage. Software renderer results are labelled as such.
 
-| Metric | Target | Threshold | Description |
-|--------|--------|-----------|-------------|
-| **FPS** | 60 | ≥30 | Frame rate during 3D rendering |
-| **Memory Leak** | 0 MB | ≤50 MB | Heap growth over 5 minutes |
-| **TTS Latency** | 30 ms | ≤50 ms | Text-to-speech latency |
-| **LLM Throughput** | 60 tok/sec | ≥40 tok/sec | Token generation speed |
+## Running the gate
 
-## Quick Start
-
-### Run in Browser
-
-```bash
-# Start dev server
-npm run dev
-
-# Open browser test runner
-open http://localhost:5173/tests/perf/browser-runner.html
+```sh
+npx playwright install chromium
+npm run perf:quick    # 30-second rendering workload
+npm run perf:ci       # 60-second rendering workload
+npm run perf:full     # five-minute rendering workload
 ```
 
-### Run in CI
+Each command typechecks and builds an additional benchmark entry in the actual
+Vite production graph (`PERF_BENCHMARK=1`), with output isolated in
+`release-evidence/perf-dist/` so deployable `dist/` is untouched.
+Playwright loads those static artifacts through preview, with
+COOP/COEP and cross-origin isolation required. The benchmark entry imports the
+real application Stage and inference adapters; it does not automate the whole
+application UI. `npm run perf:browser` uses the same production gate, not a dev
+server measurement.
 
-```bash
-# Run all benchmarks (CI mode)
-npx tsx tests/perf/ci-runner.ts
+All four suites are mandatory. Exceptions, skips, zero/invalid samples, missing
+results, missing APIs or model assets, browser/network errors, timeouts, and
+threshold violations return nonzero. `--skip-*` is rejected. A missing/malformed
+report is also a workflow failure. Legacy `runAllBenchmarks` exports are manual
+experiments, not release evidence; missing suites no longer count as success.
 
-# Run with specific options
-npx tsx tests/perf/ci-runner.ts --duration=full --format=json --output=results.json
+## Provisioned inference runners
 
-# Skip specific tests
-npx tsx tests/perf/ci-runner.ts --skip-tts --skip-llm
+Real inference is opt-in because it downloads substantial models and needs
+explicitly provisioned hardware/assets:
+
+```sh
+PERF_HARDWARE=1 \
+PERF_ENGINE=mlc \
+PERF_MODEL_ID=Hermes-3-Llama-3.2-3B-q4f32_1-MLC \
+PERF_TTS_MODEL_PATH=https://storage.1ink.us/tts/onnx \
+npm run perf:ci
 ```
 
-### Run from Code
+For CPU responsiveness testing use `PERF_ENGINE=transformers` and
+`PERF_MODEL_ID=Qwen2.5-0.5B-Instruct-ONNX`. That explicitly forces WASM rather
+than silently taking a WebGPU path. Main-thread long tasks exceeding 200 ms
+during CPU initialization/generation fail the inference suite. Throughput must
+come from real generation measurements; missing token usage fails rather than
+substituting stream-chunk counts.
 
-```typescript
-import { runAllBenchmarks } from './tests/perf';
+The workflow supports a trusted self-hosted `jokesters-perf-gpu` runner via
+manual dispatch. **Ordinary hosted runs intentionally fail for absent real
+inference prerequisites**, rather than declaring mock/skip results green.
+Provisioning and actual hardware evidence remain release prerequisites; these
+code changes do not constitute a measured hardware performance claim.
 
-// Quick test (30 seconds)
-const results = await runAllBenchmarks({ duration: 'quick' });
+## Evidence and long sessions
 
-// Full test (5 minutes)
-const results = await runAllBenchmarks({ duration: 'full' });
+The JSON report includes browser/version/platform, exposed hardware concurrency
+and memory hints, renderer and available WebGPU adapter information, long-task
+entries, measured JS heap samples, CDP metrics, and cold/warm transfer records.
+Memory hints are not measured device RAM. CDP/page JS heap is not total browser
+process, worker WASM, or GPU memory.
 
-// CI test (1-2 minutes)
-const results = await runAllBenchmarks({ duration: 'ci' });
+The warm visit reuses the same browser profile and reloads the benchmark entry
+only; it does not prove a full application/model second-launch cache invariant.
+Application startup transfer evidence is a separate smoke-test concern.
+
+```sh
+PERF_RENDER_DURATION_MS=1800000 PERF_TIMEOUT_MS=2400000 \
+  npm run perf:full
 ```
 
-## Performance Budget
+This configures 30 minutes of rendering/heap sampling followed by the inference
+workload. It is not labelled a 30-minute continuous conversation workload.
 
-The `perf-budget.json` file defines thresholds for all metrics:
+## Proving failure
 
-```json
-{
-  "thresholds": {
-    "fps": { "min": 30, "target": 60 },
-    "memoryLeak": { "maxHeapGrowthMB": 50 },
-    "ttsLatency": { "max": 50 },
-    "llmTokensPerSec": { "min": 40 }
-  }
-}
+```sh
+npm test -- tests/unit/performanceGate.test.ts
+npm run perf -- --duration=quick --inject-failure=fps
 ```
 
-### Environment Adjustments
+The second command must exit nonzero. Workflow dispatch also exposes failure
+injection for each suite. Regression tests cover absent/failed/skipped suites,
+invalid and empty measurements, execution violations, production/isolation
+requirements, and the slow-tail FPS aggregation.
 
-Different thresholds can be applied for CI vs production:
+Bundle bytes are independently enforced by `npm run build && npm run
+budget:check`; see `perf-budget.json`. Never relax a budget to conceal a
+regression without separately documenting and reviewing the change.
 
-```json
-{
-  "environments": {
-    "ci": {
-      "adjustments": {
-        "fps": { "tolerance": 0.7 },
-        "tokensPerSec": { "tolerance": 0.6 }
-      }
-    }
-  }
-}
-```
-
-## Benchmark Details
-
-### FPS Benchmark
-
-Measures frame rate during a simulated improv scene with all 5 actors active.
-
-```typescript
-import { FPSBenchmark } from './tests/perf';
-
-const benchmark = new FPSBenchmark({
-  durationMinutes: 5,
-  targetFPS: 30,
-  warmupSeconds: 5
-});
-
-await benchmark.init();
-const result = await benchmark.run();
-console.log(`P95 FPS: ${result.p95FPS}`);
-benchmark.dispose();
-```
-
-**What it tests:**
-- Three.js rendering performance
-- Actor animations (lip sync, gestures)
-- Audience particle simulation
-- LOD system effectiveness
-- Frustum culling
-
-### Memory Leak Test
-
-Monitors JavaScript heap growth during extended usage.
-
-```typescript
-import { MemoryLeakTest } from './tests/perf';
-
-const test = new MemoryLeakTest({
-  durationMinutes: 5,
-  maxGrowthMB: 50
-});
-
-const result = await test.run();
-console.log(`Growth: ${result.growthMB} MB`);
-```
-
-**What it tests:**
-- Message history accumulation
-- TTS buffer leaks
-- Event listener cleanup
-- Animation frame leaks
-
-### TTS Latency Benchmark
-
-Measures text-to-speech latency from text input to audio buffer ready.
-
-```typescript
-import { TTSLatencyBenchmark } from './tests/perf';
-
-const benchmark = new TTSLatencyBenchmark({
-  iterations: 100,
-  maxLatencyMs: 50
-});
-
-await benchmark.init();
-const result = await benchmark.run();
-console.log(`P95 Latency: ${result.p95Latency}ms`);
-benchmark.dispose();
-```
-
-**What it tests:**
-- AudioEngine initialization
-- Voice style loading
-- ONNX inference speed
-- Phoneme processing
-
-### LLM Throughput Benchmark
-
-Measures LLM token generation throughput.
-
-```typescript
-import { LLMThroughputBenchmark } from './tests/perf';
-
-const benchmark = new LLMThroughputBenchmark({
-  iterations: 20,
-  minTokensPerSec: 40,
-  modelId: 'Hermes-3-Llama-3.2-3B-q4f32_1-MLC'
-});
-
-await benchmark.init();
-const result = await benchmark.run();
-console.log(`P95 Tokens/sec: ${result.p95TokensPerSec}`);
-await benchmark.dispose();
-```
-
-**What it tests:**
-- Model loading time
-- Token generation speed
-- KV-cache efficiency
-- Agent switching overhead
-
-## CI Integration
-
-### GitHub Actions Example
-
-```yaml
-name: Performance Tests
-
-on: [push, pull_request]
-
-jobs:
-  perf:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v3
-      
-      - name: Setup Node.js
-        uses: actions/setup-node@v3
-        with:
-          node-version-file: '.nvmrc'
-          
-      - name: Install dependencies
-        run: npm ci
-        
-      - name: Run performance tests
-        run: npx tsx tests/perf/ci-runner.ts --duration=ci --format=json --output=perf-results.json
-        
-      - name: Upload results
-        uses: actions/upload-artifact@v3
-        with:
-          name: performance-results
-          path: perf-results.json
-          
-      - name: Check thresholds
-        run: |
-          if [ $(jq '.passed' perf-results.json) = "false" ]; then
-            echo "Performance thresholds exceeded!"
-            exit 1
-          fi
-```
-
-### GitLab CI Example
-
-```yaml
-performance:
-  stage: test
-  script:
-    - npm ci
-    - npx tsx tests/perf/ci-runner.ts --duration=ci
-  artifacts:
-    reports:
-      junit: perf-results.xml
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-```
-
-## Interpreting Results
-
-### FPS Results
-
-| Grade | P95 FPS | Status |
-|-------|---------|--------|
-| A | ≥55 | Excellent |
-| B | 45-54 | Good |
-| C | 35-44 | Acceptable |
-| D | 30-34 | Marginal |
-| F | <30 | Failing |
-
-### Memory Results
-
-| Growth Rate | Status |
-|-------------|--------|
-| <5 MB/min | ✅ Healthy |
-| 5-20 MB/min | ⚠️ Monitor |
-| 20-50 MB/min | ⚠️ Warning |
-| >50 MB/min | ❌ Leak Detected |
-
-### TTS Latency Results
-
-| P95 Latency | Status |
-|-------------|--------|
-| <30 ms | ✅ Excellent |
-| 30-50 ms | ✅ Good |
-| 50-100 ms | ⚠️ Slow |
-| >100 ms | ❌ Unacceptable |
-
-### LLM Throughput Results
-
-| P95 Tokens/sec | Status |
-|----------------|--------|
-| >60 | ✅ Excellent |
-| 40-60 | ✅ Good |
-| 20-40 | ⚠️ Slow |
-| <20 | ❌ Unacceptable |
-
-## Troubleshooting
-
-### Low FPS
-
-1. Check WebGPU support: `chrome://gpu`
-2. Reduce audience count in `Stage.ts`
-3. Disable shadows: `shadowMap.enabled = false`
-4. Lower pixel ratio: `setPixelRatio(1)`
-
-### Memory Leaks
-
-1. Use Chrome DevTools Memory tab
-2. Take heap snapshots before/after
-3. Look for detached DOM nodes
-4. Check for uncleared event listeners
-
-### High TTS Latency
-
-1. Ensure TTS model files are cached
-2. Check ONNX Runtime Web version
-3. Reduce diffusion steps: `steps: 5`
-4. Use OptimizedAudioEngine
-
-### Low LLM Throughput
-
-1. Check GPU utilization in Task Manager
-2. Verify 4-bit quantization is enabled
-3. Reduce `maxTokens` per generation
-4. Consider model size vs speed tradeoff
-
-## Contributing
-
-When adding new features:
-
-1. Run benchmarks before changes
-2. Run benchmarks after changes
-3. Ensure no regression >10%
-4. Document any threshold changes
-
-## Related Files
-
-- `perf-budget.json` - Threshold definitions
-- `tests/perf/` - Test suite source code
-- `src/utils/performanceTest.ts` - Existing LLM perf utilities
-- `src/audio/TTSLatencyProfiler.ts` - TTS profiling utilities
+The production launch smoke additionally measures **all CDP encoded network
+bytes until the Load button is visible and enabled**, including immediately
+fetched dynamic imports. `perf-budget.json`'s `thresholds.startupTransfer.max`
+starts at 1 MB, subject to independently recorded production measurements. This
+is a runtime transfer boundary, distinct from `check-bundle-budget`'s static
+initial import graph and its gzipped artifact bytes.

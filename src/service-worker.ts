@@ -1,6 +1,4 @@
 /// <reference lib="webworker" />
-// Inject manifest from vite-plugin-pwa
-import { addPlugins, getCacheKeyForURL, precacheAndRoute } from 'workbox-precaching';
 import { withIsolationHeaders } from './utils/crossOriginIsolation';
 import {
   isVpsStorageUrl,
@@ -25,10 +23,8 @@ import {
 } from './utils/dualDomainStripe';
 
 // The sw project compiles with lib "WebWorker" (tsconfig.sw.json), so `self` is a WorkerGlobalScope;
-// narrow it to the service-worker scope plus the manifest vite-plugin-pwa injects.
-declare const self: ServiceWorkerGlobalScope & {
-  __WB_MANIFEST?: Array<string | { url: string; revision?: string | null }>;
-};
+// narrow it to the service-worker scope.
+declare const self: ServiceWorkerGlobalScope;
 
 interface ClientMessage {
   type?: string;
@@ -39,21 +35,16 @@ interface ClientMessage {
 
 /**
  * Cross-origin isolation fallback (#400 A, coi-serviceworker approach): add COOP/COEP to the
- * documents and worker scripts we serve when the host did not send them. Precached responses
- * get them via a workbox plugin; non-precached same-origin documents / workers via the listener
- * below (registered before precacheAndRoute so it never competes for the same request).
+ * documents and worker scripts we serve when the host did not send them.
+ * Network-only shell: no offline cold starts are supported. Model library caches
+ * accelerate repeat downloads, but are not an offline application shell.
  */
-addPlugins([{ handlerWillRespond: async ({ response }) => withIsolationHeaders(response) }]);
-
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.mode !== 'navigate' && request.destination !== 'worker' && request.destination !== 'sharedworker') return;
   if (new URL(request.url).origin !== self.location.origin) return;
-  if (getCacheKeyForURL(request.url)) return; // precache route answers (plugin adds headers)
   event.respondWith(fetch(request).then(withIsolationHeaders));
 });
-
-precacheAndRoute(self.__WB_MANIFEST || []);
 
 // Take control immediately so VPS URL rewrites apply on first load (not only after reload).
 self.addEventListener('install', () => {

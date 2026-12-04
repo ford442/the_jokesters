@@ -54,6 +54,27 @@ warning and uses WebGL2. If the WebGPU renderer is requested and available but
 fails to initialize, `Stage.initRenderer()` **falls back to WebGL2**
 automatically.
 
+## Recovery
+
+- **WebGL unavailable at startup:** the error panel explains how to enable hardware
+  acceleration and offers Retry / Reload page. A CPU language model does not fix a
+  missing WebGL context.
+- **WebGL context lost during a show:** Stage stops drawing, playback is stopped,
+  and a notice offers Reload page while waiting for the browser to restore the
+  context. Rendering resumes after restoration, but a stopped show never restarts
+  automatically.
+- **Hidden tab:** Stage skips drawing while hidden. The interactive app stops active
+  playback/generation and explains how to start again when visible. Startup downloads
+  are not cancelled, though browsers may throttle background work.
+- **Interrupted connection:** a notice offers Reload page if automatic retries stall.
+  Reload keeps completed cached model files; interrupted files may need to download
+  again. Recovery actions are single-flight, including cache clearing and retries.
+
+Loss/restoration and visibility transitions have GPU-free unit coverage in
+`tests/unit/stageRecovery.test.ts` and `recoveryUi.test.ts`. Actual device loss,
+driver recovery, and background-download throttling still require a real-browser
+check; these tests do not establish real-hardware recovery performance.
+
 ## Implementation notes
 
 - **Canvas can bind only one context type.** In WebGL mode, `main.ts` acquires a

@@ -3,8 +3,9 @@
  * Production-mode browser smoke test (#452).
  *
  *   npm run smoke                                 # build must exist: serves dist/ via `vite preview`
- *   npm run smoke -- --url https://staging/...    # any deployed URL
+ *   npm run smoke -- --url https://staging/...    # deployed flows include header validation
  *   npm run smoke -- --flows launch,script,presets,error,cpu --expect-sha <sha>
+ *   npm run smoke -- --url https://staging/.../ --flows headers
  *
  * Fails (exit 1) on: console error, uncaught exception, failed request or status >= 400,
  * crossOriginIsolated !== true, version.json SHA mismatch, unresponsive main thread, or a
@@ -18,11 +19,14 @@ import { spawn, execSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { checkDeploymentHeaders, resolveSmokeFlows } from './smoke-headers.mjs'
+import { startStartupTransfer } from './startup-transfer.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const startupTransferBudget = JSON.parse(fs.readFileSync(path.join(repoRoot, 'perf-budget.json'), 'utf8')).thresholds.startupTransfer.max
 
 function parseArgs(argv) {
-  const out = { url: '', flows: 'launch,script,presets,error', outDir: 'smoke-report', expectSha: '', cpuBudgetSec: 600 }
+  const out = { url: '', flows: undefined, outDir: 'smoke-report', expectSha: '', cpuBudgetSec: 600 }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     const next = () => argv[++i]
@@ -36,6 +40,7 @@ function parseArgs(argv) {
       process.exit(0)
     }
   }
+  out.flows = resolveSmokeFlows(out.url, out.flows)
   return out
 }
 
@@ -164,8 +169,14 @@ async function flowLaunch(browser, base) {
     const ctx = await browser.newContext({ viewport: { width: w, height: h } })
     const page = await ctx.newPage()
     watch(page, r, 'launch', { ignoreAborts: true })
+    const finishStartup = w === 1920 ? await startStartupTransfer(page, startupTransferBudget) : null
     await page.goto(base, { waitUntil: 'load' })
     await page.waitForSelector('#launch-btn', { state: 'visible', timeout: 30_000 })
+    await page.waitForFunction(() => !document.querySelector('#launch-btn')?.disabled, null, { timeout: 30_000 })
+    if (finishStartup) {
+      report.startupTransfer = await finishStartup()
+      if (!report.startupTransfer.passed) fail(r, `startup transfer ${report.startupTransfer.bytes} exceeds ${startupTransferBudget} bytes`)
+    }
     if (w === 1920) await checkPlatform(page, r, base)
     // Real pointer path: wheel-scroll the picker until the button is on screen, then hit-test.
     let hit = await hitTest(page, '#launch-btn')
@@ -360,7 +371,9 @@ async function flowCpu(browser, base) {
 async function main() {
   const base = args.url || (await startPreview())
   report.url = base
-  const browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader'] })
+  const browser = [...flows].some((flow) => ['launch', 'script', 'error', 'cpu'].includes(flow))
+    ? await chromium.launch({ args: ['--enable-unsafe-swiftshader'] })
+    : null
   const t = (fn) => async (...a) => { const s = Date.now(); const r = await fn(...a); r.durationMs = Date.now() - s; return r }
   try {
     if (flows.has('launch')) await t(flowLaunch)(browser, base)
@@ -368,8 +381,17 @@ async function main() {
     if (flows.has('presets')) await t(flowPresets)()
     if (flows.has('error')) await t(flowError)(browser, base)
     if (flows.has('cpu')) await t(flowCpu)(browser, base)
+    if (flows.has('headers')) {
+      const r = newFlowResult('headers')
+      if (!args.url) fail(r, 'headers requires --url to an Apache/CDN deployment; Vite preview ignores .htaccess')
+      else {
+        const headers = await checkDeploymentHeaders(base)
+        r.checks = headers.checks
+        for (const problem of headers.problems) fail(r, problem)
+      }
+    }
   } finally {
-    await browser.close()
+    await browser?.close()
     server?.kill()
   }
   report.ok = Object.values(report.flows).every((f) => f.ok)

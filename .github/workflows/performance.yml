@@ -6,11 +6,11 @@ on:
     paths:
       - 'src/**'
       - 'tests/perf/**'
+      - 'tests/unit/performanceGate.test.ts'
       - 'perf-budget.json'
       - 'vite.config.ts'
       - 'index.html'
-      - 'package.json'
-      - 'package-lock.json'
+      - 'package*.json'
       - 'scripts/check-bundle-budget.mjs'
       - 'scripts/release/**'
       - '.nvmrc'
@@ -20,11 +20,11 @@ on:
     paths:
       - 'src/**'
       - 'tests/perf/**'
+      - 'tests/unit/performanceGate.test.ts'
       - 'perf-budget.json'
       - 'vite.config.ts'
       - 'index.html'
-      - 'package.json'
-      - 'package-lock.json'
+      - 'package*.json'
       - 'scripts/check-bundle-budget.mjs'
       - 'scripts/release/**'
       - '.nvmrc'
@@ -32,187 +32,103 @@ on:
   workflow_dispatch:
     inputs:
       duration:
-        description: 'Test duration'
-        required: true
-        default: 'ci'
+        description: Benchmark duration profile
         type: choice
-        options:
-          - quick
-          - ci
-          - full
+        default: ci
+        options: [quick, ci, full]
+      hardware:
+        description: Use an explicitly provisioned self-hosted jokesters-perf-gpu runner with real models/voices
+        type: boolean
+        default: false
+      model_id:
+        description: Real model from UNIFIED_MODELS or TRANSFORMERS_MODELS (no mock or API substitution)
+        default: Hermes-3-Llama-3.2-3B-q4f32_1-MLC
+      engine:
+        description: MLC WebGPU or Transformers CPU/WASM (select a compatible model_id)
+        type: choice
+        default: mlc
+        options: [mlc, transformers]
+      tts_model_path:
+        description: Reachable real Supertonic ONNX model directory
+        default: https://storage.1ink.us/tts/onnx
+      inject_failure:
+        description: Prove the gate red (never use for a passing evidence run)
+        type: choice
+        default: none
+        options: [none, fps, memory, tts, llm]
+
+permissions:
+  contents: read
 
 jobs:
   performance:
-    name: Performance Benchmarks
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      pull-requests: write
-    
+    name: Production Browser Performance Gate
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.hardware && fromJSON('["self-hosted", "jokesters-perf-gpu"]') || 'ubuntu-latest' }}
+    timeout-minutes: 45
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
-          
-      - name: Install dependencies
-        run: npm ci
-        
-      - name: Build project
-        run: npm run build
-        
-      - name: Run performance tests
-        id: perf_test
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Strict result regression tests (including injected failure)
+        run: npm test -- tests/unit/performanceGate.test.ts
+      - name: Install existing Playwright Chromium runtime
+        run: npx playwright install --with-deps chromium
+      - name: Build and measure production browser workloads
+        env:
+          DURATION: ${{ inputs.duration || 'ci' }}
+          INJECT_FAILURE: ${{ inputs.inject_failure || 'none' }}
+          PERF_HARDWARE: ${{ github.event_name == 'workflow_dispatch' && inputs.hardware && '1' || '0' }}
+          PERF_SOFTWARE_RENDERING: ${{ inputs.hardware && '0' || '1' }}
+          PERF_MODEL_ID: ${{ inputs.model_id || '' }}
+          PERF_ENGINE: ${{ inputs.engine || 'mlc' }}
+          PERF_TTS_MODEL_PATH: ${{ inputs.tts_model_path || '' }}
         run: |
-          DURATION="${{ github.event.inputs.duration || 'ci' }}"
-          npm run perf -- --duration=$DURATION --format=json --output=perf-results.json
-        continue-on-error: true
-        
-      - name: Parse results
-        id: parse_results
+          # Hosted Linux lacks the real inference prerequisites. Those suites must
+          # fail explicitly, never become a green mock/skip. Dispatch on the
+          # provisioned hardware runner for complete passing release evidence.
+          if [ "$INJECT_FAILURE" = "none" ]; then
+            npm run perf -- --duration="$DURATION" --format=json --output=perf-results.json
+          else
+            npm run perf -- --duration="$DURATION" --format=json --output=perf-results.json --inject-failure="$INJECT_FAILURE"
+          fi
+      - name: Require complete passing report
         if: always()
         run: |
-          if [ -f perf-results.json ]; then
-            PASSED=$(jq -r '.passed' perf-results.json)
-            echo "passed=$PASSED" >> $GITHUB_OUTPUT
-            
-            # Extract individual metrics
-            if [ $(jq 'has("fps")' perf-results.json) = "true" ]; then
-              FPS_P95=$(jq -r '.fps.p95FPS' perf-results.json)
-              FPS_PASSED=$(jq -r '.fps.passed' perf-results.json)
-              echo "fps_p95=$FPS_P95" >> $GITHUB_OUTPUT
-              echo "fps_passed=$FPS_PASSED" >> $GITHUB_OUTPUT
-            fi
-            
-            if [ $(jq 'has("memory")' perf-results.json) = "true" ]; then
-              MEM_GROWTH=$(jq -r '.memory.growthMB' perf-results.json)
-              MEM_PASSED=$(jq -r '.memory.passed' perf-results.json)
-              echo "mem_growth=$MEM_GROWTH" >> $GITHUB_OUTPUT
-              echo "mem_passed=$MEM_PASSED" >> $GITHUB_OUTPUT
-            fi
-            
-            if [ $(jq 'has("tts")' perf-results.json) = "true" ]; then
-              TTS_P95=$(jq -r '.tts.p95Latency' perf-results.json)
-              TTS_PASSED=$(jq -r '.tts.passed' perf-results.json)
-              echo "tts_p95=$TTS_P95" >> $GITHUB_OUTPUT
-              echo "tts_passed=$TTS_PASSED" >> $GITHUB_OUTPUT
-            fi
-            
-            if [ $(jq 'has("llm")' perf-results.json) = "true" ]; then
-              LLM_P95=$(jq -r '.llm.p95TokensPerSec' perf-results.json)
-              LLM_PASSED=$(jq -r '.llm.passed' perf-results.json)
-              echo "llm_p95=$LLM_P95" >> $GITHUB_OUTPUT
-              echo "llm_passed=$LLM_PASSED" >> $GITHUB_OUTPUT
-            fi
-          fi
-          
-      - name: Upload results artifact
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const result = JSON.parse(fs.readFileSync("perf-results.json", "utf8"));
+            const complete = ["fps", "memory", "tts", "llm"].every(name => {
+              const suite = result.suites?.[name];
+              return suite?.status === "measured" && suite.passed === true &&
+                Number.isInteger(suite.samples) && suite.samples > 0 &&
+                Number.isFinite(suite.value);
+            });
+            if (result.passed !== true || !complete || result.errors?.length !== 0 ||
+                result.violations?.length !== 0 ||
+                result.environment?.productionBuild !== true ||
+                result.environment?.crossOriginIsolated !== true) process.exit(1);
+          '
+      - name: Upload measurements and explicit failures
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: performance-results
           path: perf-results.json
+          if-no-files-found: error
           retention-days: 30
-          
-      - name: Comment PR with results
-        if: github.event_name == 'pull_request' && always()
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            
-            let body = '## 🎭 Performance Test Results\n\n';
-            
-            if (fs.existsSync('perf-results.json')) {
-              const results = JSON.parse(fs.readFileSync('perf-results.json', 'utf8'));
-              
-              const status = results.passed ? '✅ PASSED' : '❌ FAILED';
-              body += `**Status:** ${status}\n\n`;
-              body += `**Duration:** ${results.duration}\n\n`;
-              
-              body += '| Metric | Result | Threshold | Status |\n';
-              body += '|--------|--------|-----------|--------|\n';
-              
-              if (results.fps) {
-                const status = results.fps.passed ? '✅' : '❌';
-                body += `| FPS (P95) | ${results.fps.p95FPS.toFixed(1)} | ≥30 | ${status} |\n`;
-              }
-              
-              if (results.memory) {
-                const status = results.memory.passed ? '✅' : '❌';
-                body += `| Memory Growth | ${results.memory.growthMB.toFixed(2)} MB | ≤50 MB | ${status} |\n`;
-              }
-              
-              if (results.tts) {
-                const status = results.tts.passed ? '✅' : '❌';
-                body += `| TTS Latency (P95) | ${results.tts.p95Latency.toFixed(2)} ms | ≤50 ms | ${status} |\n`;
-              }
-              
-              if (results.llm) {
-                const status = results.llm.passed ? '✅' : '❌';
-                body += `| LLM Throughput (P95) | ${results.llm.p95TokensPerSec.toFixed(2)} tok/s | ≥40 | ${status} |\n`;
-              }
-              
-              if (results.violations.length > 0) {
-                body += '\n### Violations\n\n';
-                results.violations.forEach(v => {
-                  body += `- **${v.test}.${v.metric}**: Expected ${v.expected}, got ${v.actual}\n`;
-                });
-              }
-            } else {
-              body += '❌ Performance test results not found.\n';
-            }
-            
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: body
-            });
-            
-      - name: Check threshold violations
-        if: always()
-        run: |
-          if [ -f perf-results.json ]; then
-            PASSED=$(jq -r '.passed' perf-results.json)
-            if [ "$PASSED" = "false" ]; then
-              echo "❌ Performance thresholds exceeded!"
-              jq '.violations' perf-results.json
-              exit 1
-            else
-              echo "✅ All performance thresholds passed!"
-            fi
-          else
-            echo "❌ Performance results file not found!"
-            exit 1
-          fi
-          
+
   bundle-size:
     name: Bundle Size Check
     runs-on: ubuntu-latest
-    
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
-          
-      - name: Install dependencies
-        run: npm ci
-        
-      - name: Build project
-        run: npm run build
-        
-      # Enforces thresholds.bundleSize / thresholds.distSize from perf-budget.json:
-      # initial-load gzip, largest chunk, total gzip JS and total dist/ size.
-      - name: Enforce bundle budget
-        run: npm run budget:check
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run budget:check

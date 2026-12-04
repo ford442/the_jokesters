@@ -77,17 +77,7 @@ export class MemoryLeakTest {
    */
   async run(): Promise<MemoryLeakResult> {
     if (!this.isMemoryAPIAvailable()) {
-      console.warn('[MemoryLeakTest] Memory API not available, skipping test');
-      return {
-        passed: true,
-        baselineMB: 0,
-        finalMB: 0,
-        growthMB: 0,
-        growthRateMBPerMinute: 0,
-        samples: 0,
-        duration: 0,
-        leakDetected: false
-      };
+      throw new Error('Memory API not available; benchmark cannot be skipped');
     }
 
     console.log(`[MemoryLeakTest] Starting ${this.options.durationMinutes}-minute test...`);

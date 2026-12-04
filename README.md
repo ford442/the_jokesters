@@ -63,6 +63,16 @@ VITE_VPS_STORAGE_ORIGIN=https://storage.1ink.us
 
 Mirror hostname `storage.noahcohn.com` may appear in ops scripts / SW failover — **app code should use `VPS_STORAGE_*` constants**, not hardcode either host in new code.
 
+### Cache and offline behavior
+
+The app does **not** precache an offline application shell: cold starts and shell reloads
+require an internet connection, even when installed as a PWA. Downloaded model weights can
+be reused when the required engine assets are available, but cache eviction, missing assets
+or model updates can require another download. Offline voices and inference are not guaranteed.
+
+Clearing model caches preserves episodes, settings and unrelated applications' caches.
+It removes registered model URLs from supported shared library caches, not all origin storage.
+
 ## Deployment
 
 ```bash

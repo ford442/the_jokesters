@@ -11,6 +11,7 @@ import { clearModelWeightCaches } from './modelCache'
 import { queuePreferMirror } from '../utils/dualDomainStripe'
 import { queueForceHfSource, isVicunaFamilyModelId } from '../config/loadFailover'
 import { CPU_WASM_SWITCH } from '../llm/engineSelection'
+import { createRecoveryActionGate, graphicsRecoveryMessage, storageRecoveryMessage } from './recoveryActions'
 
 export function renderInitErrorPanel(error: unknown, onRetry: () => void): void {
   const errorCategory: ErrorCategory = GroupChatManager.getErrorCategory(error)
@@ -20,8 +21,10 @@ export function renderInitErrorPanel(error: unknown, onRetry: () => void): void 
     rawError.toLowerCase().includes('buffer size') && rawError.toLowerCase().includes('exceeds')
 
   const last = loadLastSuccessfulLaunch()
+  let attemptedId: string | null = null
+  try { attemptedId = sessionStorage.getItem('jokesters-last-attempt-model') } catch { /* storage may be blocked */ }
   const failedId =
-    (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('jokesters-last-attempt-model')) ||
+    attemptedId ||
     last?.selectedModelId ||
     'vicuna-7b-q4f32-webllm-vps'
 
@@ -52,7 +55,7 @@ export function renderInitErrorPanel(error: unknown, onRetry: () => void): void 
       title: 'Download Failed',
       suggestion: isVicunaFamilyModelId(failedId)
         ? `Weights could not be fetched. Retry the Contabo mirror, Hugging Face, or switch to ${smaller.shortName}. This is not a GPU memory problem.`
-        : `Weights could not be fetched from storage. Check the connection, clear the model cache, or try ${smaller.shortName}.`,
+        : `The download was interrupted. Check your connection, then Retry. Completed cached files are reused when available; an interrupted file may restart. If it keeps failing, clear the model cache or try ${smaller.shortName}.`,
     },
     config: {
       title: 'Model Config Incomplete',
@@ -72,7 +75,10 @@ export function renderInitErrorPanel(error: unknown, onRetry: () => void): void 
     },
   }
 
-  const { title, suggestion } = errorMessages[errorCategory]
+  const graphicsError = graphicsRecoveryMessage(error)
+  const storageError = storageRecoveryMessage(error)
+  const { title, suggestion } = storageError ?? graphicsError ?? errorMessages[errorCategory]
+  const actions = storageError?.actions ?? (graphicsError ? ['retry'] as const : plan.actions)
 
   const errorPanel = document.createElement('div')
   errorPanel.className = 'error-panel'
@@ -82,7 +88,8 @@ export function renderInitErrorPanel(error: unknown, onRetry: () => void): void 
     <div class="error-suggestion">${suggestion}</div>
     <div class="error-raw">${escapeHtml(rawError)}</div>
     <div class="error-buttons">
-      ${plan.actions.map((action) => actionButtonHtml(action, plan.smallerShortName)).join('\n      ')}
+      ${actions.map((action) => actionButtonHtml(action, plan.smallerShortName)).join('\n      ')}
+      <button class="reload-btn" type="button">Reload page</button>
       <button class="copy-btn" type="button">Copy Error</button>
     </div>
   `
@@ -90,57 +97,66 @@ export function renderInitErrorPanel(error: unknown, onRetry: () => void): void 
   const progressSection = document.getElementById('progress-section')
   if (progressSection) progressSection.style.display = 'none'
   const loadingDiv = document.getElementById('loading')!
+  loadingDiv.style.display = 'flex'
   loadingDiv.innerHTML = ''
   loadingDiv.appendChild(errorPanel)
 
+  const recover = createRecoveryActionGate(
+    (busy) => errorPanel.querySelectorAll<HTMLButtonElement>('.error-buttons button').forEach((button) => {
+      button.disabled = busy
+    }),
+    (actionError) => {
+      const suggestion = errorPanel.querySelector('.error-suggestion')
+      if (suggestion) suggestion.textContent = `Recovery failed: ${String(actionError)}. Try again, or reload the page.`
+    },
+  )
+  const retry = (prepare: () => void | Promise<void> = () => {}) => {
+    void recover(async () => {
+      await prepare()
+      resetLoadingShell(loadingDiv)
+      onRetry()
+    })
+  }
+
   const retryBtn = errorPanel.querySelector('.retry-btn') as HTMLButtonElement | null
-  retryBtn?.addEventListener('click', () => {
-    resetLoadingShell(loadingDiv)
-    onRetry()
+  retryBtn?.addEventListener('click', () => retry())
+  errorPanel.querySelector('.reload-btn')?.addEventListener('click', () => {
+    void recover(() => window.location.reload())
   })
 
   const smallerBtn = errorPanel.querySelector('.smaller-model-btn') as HTMLButtonElement | null
   smallerBtn?.addEventListener('click', () => {
-    queueOomFallback(plan.smallerPresetId, smaller.engine)
-    resetLoadingShell(loadingDiv)
-    onRetry()
+    retry(() => queueOomFallback(plan.smallerPresetId, smaller.engine))
   })
 
   const hfBtn = errorPanel.querySelector('.retry-hf-btn') as HTMLButtonElement | null
   hfBtn?.addEventListener('click', () => {
-    queueForceHfSource()
-    resetLoadingShell(loadingDiv)
-    onRetry()
+    retry(() => queueForceHfSource())
   })
 
   const mirrorBtn = errorPanel.querySelector('.retry-mirror-btn') as HTMLButtonElement | null
   mirrorBtn?.addEventListener('click', () => {
-    queuePreferMirror()
-    resetLoadingShell(loadingDiv)
-    onRetry()
+    retry(() => queuePreferMirror())
   })
 
   const clearBtn = errorPanel.querySelector('.clear-cache-btn') as HTMLButtonElement | null
   clearBtn?.addEventListener('click', () => {
-    void (async () => {
-      clearBtn.disabled = true
+    retry(async () => {
       clearBtn.textContent = 'Clearing cache…'
       try {
         await clearModelWeightCaches()
-      } catch (cacheError) {
-        console.warn('[ErrorPanel] Cache clear failed:', cacheError)
+      } finally {
+        clearBtn.textContent = 'Clear model cache'
       }
-      resetLoadingShell(loadingDiv)
-      onRetry()
-    })()
+    })
   })
 
   const cpuBtn = errorPanel.querySelector('.switch-cpu-btn') as HTMLButtonElement | null
   cpuBtn?.addEventListener('click', () => {
-    console.log(`[Launch] Switched to ${CPU_WASM_SWITCH.engine}: ${CPU_WASM_SWITCH.modelId}`)
-    queueOomFallback(CPU_WASM_SWITCH.modelId, CPU_WASM_SWITCH.engine)
-    resetLoadingShell(loadingDiv)
-    onRetry()
+    retry(() => {
+      console.log(`[Launch] Switched to ${CPU_WASM_SWITCH.engine}: ${CPU_WASM_SWITCH.modelId}`)
+      queueOomFallback(CPU_WASM_SWITCH.modelId, CPU_WASM_SWITCH.engine)
+    })
   })
 
   const copyBtn = errorPanel.querySelector('.copy-btn') as HTMLButtonElement

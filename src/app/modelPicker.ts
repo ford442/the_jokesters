@@ -360,11 +360,6 @@ export function wireModelPicker(): Promise<LaunchConfig> {
     clearCacheBtn.textContent = 'Clearing...'
     try {
       await clearModelWeightCaches()
-      const regs = (await navigator.serviceWorker?.getRegistrations()) ?? []
-      for (const reg of regs) {
-        await reg.unregister()
-        console.log('[Storage] Unregistered SW')
-      }
       clearCacheBtn.textContent = 'Cache Cleared ✓'
       setTimeout(() => {
         clearCacheBtn.textContent = 'Clear Model Cache'

@@ -63,3 +63,4 @@ coverage/
 release-evidence/
 smoke-report/
 smoke-report-*/
+perf-results*.json

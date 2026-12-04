@@ -193,6 +193,32 @@ if (navigator.gpu) {
 
 ## Post-Deployment Troubleshooting
 
+### Cache, offline and release-header policy
+
+- **Online cold starts only.** The worker accelerates model downloads and adds isolation headers;
+  it does not precache an application shell. Installing the PWA or caching weights does not
+  guarantee offline launch, voices, or inference.
+- **Clear model cache** deletes only registered model URLs in the global `webllm/model`,
+  `webllm/config`, `webllm/wasm` and `transformers-cache` Cache Storage caches. Legacy WebLLM
+  IndexedDB `urls` records receive the same URL-scoped cleanup. Foreign caches/databases,
+  foreign models sharing library stores, episodes and settings are preserved.
+- Unknown IndexedDB schemas, OPFS and browser-extension cross-origin storage are deliberately
+  left untouched rather than risking another application's data. The normal WebLLM
+  cross-origin backend falls back to Cache Storage without the extension.
+- Only Vite-hashed files under `assets/` receive immutable caching. HTML, `service-worker.js`,
+  `manifest.webmanifest`, `version.json`, and unhashed WASM/JS/MJS must revalidate after deployment.
+  Keep the single COOP/COEP policy pair supplied by `public/.htaccess`.
+- Validate the actual staging Apache/CDN responses (Vite preview does not apply `.htaccess`):
+
+  ```bash
+  npm run smoke -- --url https://<staging>/the-jokesters-staging/ --flows headers
+  ```
+
+  This checks mutable resources, deployed hashed JS/CSS, unversioned ORT WASM and isolation
+  headers without downloading model weights. Header validation is also included automatically
+  in the default `npm run smoke -- --url <staging>` flows; explicit `--flows` selects only the
+  requested focused checks. Local Vite preview omits headers by default.
+
 ### "Cache.add() encountered a network error"
 - Clear browser cache
 - Check model URLs end with `/resolve/main/`

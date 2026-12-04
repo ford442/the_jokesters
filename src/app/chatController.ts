@@ -47,7 +47,9 @@ export function wireChatController(deps: ChatControllerDeps): void {
 
   const sendMessage = async () => {
     const message = userInput.value.trim()
-    if (!message) return
+    if (!message || sendBtn.disabled) return
+    const playbackCurrent = stage.capturePlaybackGuard()
+    if (!playbackCurrent()) return
 
     const director = getDirector?.()
     if (director?.isSceneRunning()) {
@@ -90,6 +92,7 @@ export function wireChatController(deps: ChatControllerDeps): void {
       let reacted = false
 
       await groupChatManager.chat(message + ' ###', (sentence) => {
+        if (!playbackCurrent()) return
         console.log(`[${agent.name} speaks]: ${sentence}`)
 
         if (!clearedThinking) {
@@ -130,6 +133,7 @@ export function wireChatController(deps: ChatControllerDeps): void {
         }
         chatLogEl.scrollTop = chatLogEl.scrollHeight
       }, { seed: baseTurnSeed })
+      if (!playbackCurrent()) return
 
       stage.setThinking(currentAgentId, false)
       if (!reacted && fullResponse.trim()) {
@@ -152,11 +156,11 @@ export function wireChatController(deps: ChatControllerDeps): void {
         updateVRAMInfoBar(groupChatManager)
       }
       chatLog.addMessage('System', 'Error generating response', '#ff0000')
+    } finally {
+      userInput.disabled = false
+      sendBtn.disabled = false
+      if (playbackCurrent()) userInput.focus()
     }
-
-    userInput.disabled = false
-    sendBtn.disabled = false
-    userInput.focus()
   }
 
   sendBtn.addEventListener('click', sendMessage)
@@ -190,18 +194,21 @@ export function createAudioHelpers(
 
   const speakAndVisualize: SpeakAndVisualizeFn = async (text, agentId, options = {}) => {
     try {
+      const playbackCurrent = stage.capturePlaybackGuard()
+      if (!playbackCurrent()) return
       stage.setActiveActor(agentId)
       // Strip [prop:…] / [sfx:…] tokens. Props are whitelist-only; SFX plays, never TTS.
       const cued = takePropCues(text)
       stage.applyPropCues(cued.cues)
       const cleanText = stripForSpeakability(sfx ? await sfx.processDialogue(cued.cleanText, agentId) : stripStageTokens(cued.cleanText))
-      if (!cleanText.trim()) return
+      if (!cleanText.trim() || !playbackCurrent()) return
       // Use keyed TTS cache so sentence prerender is actually consumed (no double synth)
       const { audioData, sampleRate, visemes } = await speechQueue.synthesizeOrTakeCached(cleanText, agentId, {
         steps: options.steps,
         seed: options.seed,
         speed: options.speed,
       })
+      if (!playbackCurrent()) return
       speechQueue.add(audioData, sampleRate, { agentId, text: cleanText, visemes })
     } catch (e) {
       console.error('Speech synthesis failed', e)

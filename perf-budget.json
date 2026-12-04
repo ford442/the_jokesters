@@ -72,7 +72,7 @@
       }
     },
     "bundleSize": {
-      "max": 5750000,
+      "max": 5000000,
       "target": 5000000,
       "unit": "bytes",
       "description": "Total gzipped JavaScript in dist/assets (all chunks, including the MLC worker). Enforced by scripts/check-bundle-budget.mjs.",
@@ -84,6 +84,11 @@
       "initialDescription": "Gzipped JS needed before first paint: the index.html entry script plus its static import graph and modulepreloads. Engine runtimes (web-llm, wllama, transformers.js) must stay out of it.",
       "chunkGzipMax": 2500000,
       "chunkDescription": "Largest single gzipped chunk. Catches accidental chunk merges (e.g. manualChunks swallowing per-mode lazy modules)."
+    },
+    "startupTransfer": {
+      "max": 1000000,
+      "unit": "bytes",
+      "description": "Cold-navigation encoded network bytes through the visible, enabled Load button, including immediately fetched dynamic imports. Enforced by the production launch smoke flow, separately from the static initial-JS budget."
     },
     "firstContentfulPaint": {
       "max": 2000,

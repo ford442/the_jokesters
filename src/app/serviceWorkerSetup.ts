@@ -4,40 +4,17 @@ import type { Scope } from '../utils/lifecycle'
 import { parseStripeKillSwitch, consumePreferMirror } from '../utils/dualDomainStripe'
 
 /**
- * Service-worker registration, stale-root cleanup and dual-domain stripe config.
+ * App-scoped service-worker registration and dual-domain stripe config.
  * Page-lifetime: call once per page load (from `main.ts`), not per `initApp()`
  * attempt — retries must not register a second `controllerchange` listener.
  */
 export function setupServiceWorker(scope: Scope): void {
   if ('serviceWorker' in navigator) {
     try {
-      // Clean up any stale origin-wide (scope '/') service worker registration from
-      // earlier builds — it intercepts fetches for every app on this shared origin
-      // (test.1ink.us, go.1ink.us), not just this one. Our own registration below is
-      // scoped to this app path, so this only ever removes the poisoned root worker.
-      const ownScope = new URL('./', location.href).href
-      navigator.serviceWorker
-        .getRegistrations()
-        .then((registrations) => {
-          for (const registration of registrations) {
-            if (registration.scope === location.origin + '/' && registration.scope !== ownScope) {
-              void registration.unregister().then(() => {
-                console.log('[ServiceWorker] Unregistered stale origin-wide service worker')
-              })
-            }
-          }
-        })
-        .catch((error) => {
-          console.warn('[ServiceWorker] Failed to enumerate registrations for cleanup:', error)
-        })
-
       reloadOnceForIsolation({ scope })
       registerSW({
         onNeedRefresh() {
           console.log('[ServiceWorker] New content available, please refresh.')
-        },
-        onOfflineReady() {
-          console.log('[ServiceWorker] App is ready for offline use.')
         },
       })
       console.log('[ServiceWorker] Registered via virtual:pwa-register')

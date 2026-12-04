@@ -21,6 +21,7 @@ import { wireProductionCardPanel } from './productionCardUi'
 import { AudienceFeedbackDriver } from '../comedy/audienceFeedback'
 import { isSpeakableText, isVicunaModel } from '../chat/speakableText'
 import type { AppServices } from './services'
+import { createExclusiveSceneTask } from './recoveryActions'
 
 export interface ImprovControllerDeps {
   services: AppServices
@@ -103,10 +104,13 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
   const readProductionCard = wireProductionCardPanel(agents)
 
   let isImprovRunning = false
+  let sceneTaskPending = false
+  const startButtonLabel = startImprovBtn.textContent
 
   const refreshHud = () => updatePrerenderHud(coordinator.getMetrics())
 
   const playPrerenderedTurn = async (turn: PrerenderedTurn) => {
+    const playbackCurrent = stage.capturePlaybackGuard()
     const agent = agents.find(a => a.id === turn.agentId)
     if (!agent) {
       console.warn('[Prerender] Unknown agent', turn.agentId)
@@ -158,6 +162,7 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
         turn.agentId,
         synthOpts,
       )
+      if (!isImprovRunning || !playbackCurrent()) return
       if (resolvedAudio) {
         if (firstAudio) {
           coordinator.recordTtfa(turnStart)
@@ -206,6 +211,7 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
   }
 
   const processTurn = async (inputText: string, silentCritique?: string) => {
+    const playbackCurrent = stage.capturePlaybackGuard()
     try {
       coordinator.markLiveSource()
       const turnStart = coordinator.markTurnStart()
@@ -237,6 +243,7 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
       let firstAudio = true
 
       const result = await groupChatManager.chat(effectivePrompt, (sentence) => {
+        if (!isImprovRunning || !playbackCurrent()) return
         if (!clearedThinking) {
           stage.setThinking(currentAgentId, false)
           stage.setActiveActor(currentAgentId)
@@ -283,6 +290,7 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
         }
         chatLogEl.scrollTop = chatLogEl.scrollHeight
       }, { maxTokens: pacing.maxTokens, seed: turnSeed, hiddenInstruction: silentCritique })
+      if (!isImprovRunning || !playbackCurrent()) return
 
       if (!result.response) {
         messageDiv.remove()
@@ -403,7 +411,7 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
     }
   }
 
-  const startImprovScene = async () => {
+  const runImprovScene = async () => {
     const title = sceneTitleInput.value.trim()
     const description = sceneDescriptionInput.value.trim()
     const modeId = modeBrowser.modeId
@@ -437,6 +445,7 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
       speechQueue.clearPrerendered()
 
       const depth = await coordinator.configureForDevice()
+      if (!isImprovRunning) return
       chatLog.addMessage('System', `🎚️ Prerender budget: ${depth.reason}`, '#888')
       refreshHud()
 
@@ -445,6 +454,7 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
       if (depth.initialTurns > 0) {
         chatLog.addMessage('System', '🎬 Prerendering opening dialogue…', '#888')
         const n = await coordinator.fillInitial(initialPrompt)
+        if (!isImprovRunning) return
         if (n > 0) {
           chatLog.addMessage('System', `✅ ${n} turn(s) ready (LLM+TTS warming)`, '#4ecdc4')
         } else {
@@ -563,6 +573,7 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
 
   const stopImprovScene = () => {
     isImprovRunning = false
+    stage.invalidatePlayback()
     coordinator.cancel('user stop')
     speechQueue.stop()
     speechQueue.clearPrerendered()
@@ -570,8 +581,21 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
     if (director?.isSceneRunning()) director.stopScene()
     chatLog.addMessage('System', '🎭 Scene stopped by user', '#ff6b6b')
     resetSceneUi()
+    if (sceneTaskPending) {
+      startImprovBtn.disabled = true
+      startImprovBtn.textContent = 'Stopping…'
+    }
     finalizeEpisodeExport(sceneTitleInput.value.trim(), sceneDescriptionInput.value.trim(), modeBrowser.modeId)
   }
+
+  const runExclusiveScene = createExclusiveSceneTask((pending) => {
+    sceneTaskPending = pending
+    if (!pending) {
+      startImprovBtn.disabled = false
+      startImprovBtn.textContent = startButtonLabel
+    }
+  })
+  const startImprovScene = () => runExclusiveScene(runImprovScene)
 
   // Mode switch away from improv cancels queue
   document.getElementById('chat-mode-btn')?.addEventListener('click', () => {

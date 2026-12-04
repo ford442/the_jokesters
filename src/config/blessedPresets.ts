@@ -76,7 +76,7 @@ export const BLESSED_PRESETS: readonly BlessedPreset[] = [
   {
     id: 'Qwen2.5-0.5B-Instruct-ONNX',
     shortName: 'Qwen 0.5B (tiny · GPU or CPU)',
-    label: 'Qwen 2.5 0.5B · Transformers.js · ~600 MB · tiny — runs on WebGPU or CPU/WASM',
+    label: 'Qwen 2.5 0.5B · Transformers.js · ~600 MB download · GPU or CPU/WASM',
     engine: 'transformers',
     engines: ['transformers', 'auto'],
     vramMB: 1500,
@@ -84,7 +84,7 @@ export const BLESSED_PRESETS: readonly BlessedPreset[] = [
     needsF16: false,
     needsWebGPU: false,
     tier: 'ultra',
-    blurb: 'Smallest option, and the default when no WebGPU adapter exists (runs on CPU/WASM, q4 weights). Expect roughly a few to ~15 tokens/s on a typical laptop CPU (estimate, not measured) — slow but usable. Quality is limited; it gets you on stage.',
+    blurb: 'Smallest option, and the default without WebGPU (CPU/WASM, q4 weights). Download size is not peak RAM. Previous release testing observed ~4–5 GB renderer RAM with voice; actual peak varies and needs remeasurement. CPU speed is device-dependent. Quality is limited.',
   },
   {
     id: 'vicuna-7b-v1.5-GGUF',

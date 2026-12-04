@@ -226,7 +226,8 @@ Fast, but stateful and not reproducible.
 - `src/llm/worker/mlcWorkerEngine.ts` — `WebWorkerMLCEngine` subclass (device-lost → OOM path, crash/startup detection, `countTokens`, bounded `dispose()` → `worker.terminate()`), plus `spawnMlcWorker()` (keep `new Worker(new URL(...))` inlined — guarded by `tests/unit/mlcWorkerBundling.test.ts`).
 - `loadModelWithDynamicContext` keeps the same context clamp / prefill / sliding-window / failover / OOM step-down chain for both runtimes; each failed worker attempt is terminated so VRAM is freed before the retry. A worker that never starts falls back to the main thread.
 - `?legacyLlm` keeps in-process `CreateMLCEngine` (also used automatically where `Worker` is unavailable, e.g. Vitest).
-- Trade-off: the worker bundles its own copy of web-llm (`assets/mlc.worker-[hash].js`, ~2.1 MB gzip) next to the main-thread `webllm-engine` chunk.
+- Production packaging: `sharedMlcWorker()` in `vite.config.ts` emits `assets/mlc.worker-[hash].js` as a module entry in the app's Rollup graph. The worker and legacy main-thread path import the same `webllm-engine` and shared ESM chunks instead of shipping two copies of web-llm. They still evaluate in separate realms; no engine instance or GPU state is shared. URLs remain same-origin, app-base-aware module URLs (no blob workers or extra CSP allowances). Development retains Vite's inline worker handling; keep the constructor pattern above intact. The total gzip JavaScript ceiling is 5,000,000 bytes, enforced by `npm run budget:check`.
+- `npm run perf:build` sets `PERF_BENCHMARK=1` to additionally emit `tests/perf/browser-runner.html` in that same production graph, sharing the real application adapters and runtime chunks. Its isolated output is `release-evidence/perf-dist`; normal deployment builds omit this opt-in benchmark entry and keep `dist` untouched.
 
 ---
 

@@ -25,10 +25,10 @@ const coi = problems.some((x) => x.p.startsWith('crossOriginIsolated')) ? 'false
 const list = (xs) => (xs.length ? `${xs.length}: ${xs.map((x) => `\`${x.flow}\` ${x.p.replace(/\|/g, '\\|').slice(0, 160)}`).join('<br>')}` : '0')
 
 const md = `## State of the App: Release ${release}
-**Date:** ${r.finishedAt ?? r.startedAt}            **Verdict:** ${r.ok ? 'GO (smoke)' : 'NO-GO (smoke failed)'}
+**Date:** ${r.finishedAt ?? r.startedAt}            **Verdict:** ${r.ok ? 'Smoke passed; release evidence requires owner review (not a release approval)' : 'NO-GO (smoke failed)'}
 **Deployed URL:** ${r.url}
-**Commit SHA (full):** ${r.versionSha ?? 'unknown'}            **Live version.json matches:** ${problems.some((x) => x.p.includes('version.json')) ? 'no' : (r.versionSha ? 'yes' : 'not checked')}
-**Browser, OS, GPU:** headless Chromium (Playwright), ${process.platform}, software WebGL / no WebGPU adapter
+**Commit SHA (full):** ${r.versionSha ?? 'unknown'}            **Live version.json matches:** ${problems.some((x) => x.p.includes('version.json')) ? 'no' : 'confirm against exact build commit'}
+**Browser, OS, GPU:** record the browser version, OS, CPU, GPU and RAM used for this run; do not infer hardware from this report generator
 
 ### Build and tests
 | Step | Result |
@@ -60,6 +60,22 @@ ${flows.map((f) => `- **${f.name}** — ${f.ok ? 'PASS' : 'FAIL'} (${(f.duration
 
 ### Screenshots of the deployed app
 ${flows.flatMap((f) => f.screenshots).map((s) => `- ${s}`).join('\n') || '_none_'}
+
+### Release 4/5 performance and edge-case evidence
+| Measurement / artifact | Result |
+|---|---|
+| Cold startup transfer (through usable launch, includes dynamic imports) | ${r.startupTransfer ? `${r.startupTransfer.bytes} bytes / ${r.startupTransfer.maxBytes} byte budget — ${r.startupTransfer.passed ? 'PASS' : 'FAIL'}; request detail in smoke JSON` : 'NOT MEASURED — run launch smoke'} |
+| Bundle total gzip / startup transfer before → after | NOT VERIFIED — attach budget output for both commits |
+| Injected benchmark failure CI run | NOT VERIFIED — attach failing run link |
+| FPS p95 / 5-minute heap growth / TTS latency / tokens per second | NOT VERIFIED — attach production-browser performance JSON and hardware details |
+| CPU generation long-task trace (maximum 200 ms) | NOT VERIFIED — attach trace |
+| CPU preset peak process memory (LLM + voice) | NOT VERIFIED — JS heap alone excludes WASM, workers and GPU memory |
+| 30-minute soak with mode switches, worker count and uncaught errors | NOT VERIFIED — attach soak trace |
+| Second-visit model and voice network log (zero weight downloads) | NOT VERIFIED — attach cold/warm profile network logs |
+| Live staging cache headers / offline behavior / recovery checks | Confirm smoke notes below and attach missing manual checks |
+
+Do not close Refs #454 until the clean exact-commit build, staging deployment, matching live SHA,
+post-deploy smoke, live screenshots and all required hardware evidence have been reviewed.
 
 ### Known issues and waivers (with links)
 ### Not verified (and why)

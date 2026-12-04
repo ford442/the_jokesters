@@ -93,10 +93,33 @@ function dropOrtFallbackWasm(): Plugin {
   };
 }
 
+/**
+ * Vite normally builds each `new Worker(new URL(...))` in an isolated Rollup graph,
+ * duplicating web-llm (including its tokenizer WASM-in-JS) in the legacy and worker bundles.
+ * Emit this module worker in the app graph instead: both realms load the same ESM chunks.
+ * Keep the standard inline constructor in source for Vite dev and the source-pattern guards.
+ */
+export function sharedMlcWorker(): Plugin {
+  const client = path.resolve(repoRoot, 'src/llm/worker/mlcWorkerEngine.ts');
+  const entry = path.resolve(repoRoot, 'src/llm/worker/mlc.worker.ts');
+  return {
+    name: 'jokesters-shared-mlc-worker',
+    apply: 'build',
+    enforce: 'pre',
+    transform(code, id) {
+      if (id !== client) return;
+      const workerUrl = "new URL('./mlc.worker.ts', import.meta.url)";
+      if (!code.includes(workerUrl)) this.error('MLC worker constructor changed; update sharedMlcWorker.');
+      const reference = this.emitFile({ type: 'chunk', id: entry, name: 'mlc.worker' });
+      return {
+        code: code.replace(workerUrl, `import.meta.ROLLUP_FILE_URL_${reference}`),
+        map: null,
+      };
+    },
+  };
+}
+
 const webllmAlias = webllmResolveAlias();
-const webllmChunkId = useCustomWebLLM()
-  ? path.resolve(repoRoot, '3rd_party/web-llm-dist/lib/index.js')
-  : '@mlc-ai/web-llm';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, repoRoot, 'VITE_');
@@ -126,7 +149,12 @@ export default defineConfig(({ mode }) => {
       minify: 'esbuild',
       sourcemap: false,
       rollupOptions: {
-        input: './index.html',
+        input: process.env.PERF_BENCHMARK === '1'
+          ? {
+              index: path.resolve(repoRoot, 'index.html'),
+              benchmark: path.resolve(repoRoot, 'tests/perf/browser-runner.html'),
+            }
+          : path.resolve(repoRoot, 'index.html'),
         output: {
           manualChunks: (id) => {
             // The `?url` wasm modules are tiny stubs referenced from the initial bundle (wllamaRuntime);
@@ -152,6 +180,7 @@ export default defineConfig(({ mode }) => {
     },
     plugins: [
       versionJsonPlugin(),
+      sharedMlcWorker(),
       VitePWA({
         registerType: 'autoUpdate',
         strategies: 'injectManifest',
@@ -161,8 +190,6 @@ export default defineConfig(({ mode }) => {
         scope: pwaScope,
         injectManifest: {
           injectionPoint: undefined,
-          globPatterns: ['**/*.{js,css,html,woff2,wasm,json}'],
-          maximumFileSizeToCacheInBytes: 50 * 1024 * 1024,
         },
         manifest: {
           name: 'The Jokesters',
