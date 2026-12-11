@@ -16,6 +16,8 @@ export interface ModeBrowserSelection {
   title: string
   description: string
   recordStart(): void
+  /** Select a registered mode by id (live-session resume). False when the id is unknown. */
+  select(modeId: string): boolean
 }
 
 export interface ModeBrowserOptions {
@@ -169,6 +171,12 @@ export function wireModeBrowser(options: ModeBrowserOptions = {}): ModeBrowserSe
     recordStart() {
       prefs = recordRecentMode(selectedId, prefs)
       render()
+    },
+    select(modeId: string) {
+      const mode = MODE_REGISTRY.find((m) => m.id === modeId)
+      if (!mode) return false
+      applySelection(mode)
+      return true
     },
   }
 

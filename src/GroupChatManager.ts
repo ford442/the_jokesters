@@ -19,6 +19,7 @@ import { PROFANITY_LEVEL, PROFANITY_INSTRUCTIONS, DEFAULT_MAX_TOKENS, ABSOLUTE_M
 import { buildSystemMessage } from './llm/helpers/PromptCompiler'
 import { getDirectorCritiqueDepth, parseMemoryHint, type MemoryHint } from './config/contextDepth'
 import { ConversationStore } from './chat/ConversationStore'
+import { newMessageId } from './chat/messageId'
 import { buildSpeakerCue, buildWritersRoomSystemPrompt, composeCuedUserMessage } from './chat/writersRoom'
 import type { z } from 'zod'
 import type { StructuredResult } from './llm/structured/completeStructured'
@@ -695,6 +696,24 @@ export class GroupChatManager {
     this.conversation.reset()
   }
 
+  /**
+   * Replace the conversation with a saved one (live-session resume, #307). Messages without an
+   * id get one; `agentIndex` outside the roster falls back to the first agent.
+   */
+  restoreConversation(history: Message[], agentIndex: number): void {
+    this.conversation.reset()
+    const count = this.conversation.getAgents().length
+    this.conversation.restore({
+      history: history.map((m) => ({ ...m, id: m.id ?? newMessageId() })),
+      agentIndex: agentIndex >= 0 && agentIndex < count ? agentIndex : 0,
+    })
+  }
+
+  /** Rotation index of the next regular speaker (live-session snapshot). */
+  getAgentIndex(): number {
+    return this.conversation.getAgentIndex()
+  }
+
   getAgents(): Agent[] {
     return this.conversation.getAgents()
   }
@@ -741,6 +760,12 @@ export class GroupChatManager {
       seed?: number
       hiddenInstruction?: string
       enablePerfTracking?: boolean
+      /**
+       * Aborted when the batch is stale (vote / human turn / scene stop). Checked before each
+       * generation, so at most the generation already running finishes (callers may also
+       * `interrupt()` it).
+       */
+      signal?: AbortSignal
     } = {},
   ): Promise<PrerenderedTurnText[]> {
     const engine = this.session.getEngine()
@@ -761,6 +786,7 @@ export class GroupChatManager {
     const maxAttempts = Math.max(turnCount * 5, turnCount + store.getAgents().length)
 
     while (produced < turnCount && attempts < maxAttempts) {
+      if (options.signal?.aborted) break
       attempts++
       const currentAgent = store.getCurrentAgent()
 
@@ -820,6 +846,8 @@ export class GroupChatManager {
 
       let { raw, cleaned } = await this.streamAssistant(engine, chatMessages, currentAgent, genOpts)
       logTurnText(raw, cleaned)
+      // Stale batch: an interrupted generation is partial, and a retry would only hold the engine.
+      if (options.signal?.aborted) break
 
       if (!isSpeakableText(cleaned) && !hasStageTokens(cleaned)) {
         sentUser = turn.cue(`${currentPrompt}${EMPTY_TURN_RETRY_SUFFIX}`)

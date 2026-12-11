@@ -35,7 +35,12 @@ import {
     snapshotProductionCard,
 } from './productionCard';
 import type { AgentRelationship, ProductionCard, ProductionCardInput } from './productionCard';
-import { compileProductionInstruction, buildGuestAgent, BEAT_LABELS } from './productionPrompt';
+import { compileProductionInstruction, buildGuestAgent, BEAT_LABELS, mergeHiddenInstructions } from './productionPrompt';
+import type { PartySession } from '../party/PartySession';
+import { compileHumanReplyInstruction, compilePartyInstruction } from '../party/partyVotes';
+import { attachLiveSession, toLiveMessages } from '../party/liveSession';
+import type { LiveSessionResume } from '../party/liveSession';
+import type { HumanLine } from './modes/ModeContext';
 import { extractDirectorTags } from '../visuals/actorAnimations';
 import type { SupertonicStyleId } from '../audio/voiceMap';
 import type { Agent } from '../types/chat';
@@ -317,6 +322,8 @@ export class Director {
     private prerenderInvalidator: (() => void) | null = null;
     /** Registered by the episode export UI (see setEpisodeReadyHandler). */
     private episodeReadyHandler: ((episode: JokestersEpisode) => void) | null = null;
+    /** Party mode (#307): local audience votes + human slot. Null → no party features. */
+    private party: PartySession | null = null;
 
     constructor(manager: GroupChatManager, callbacks: DirectorCallbacks, memoryManager?: MemoryManager) {
         this.manager = manager;
@@ -381,6 +388,15 @@ export class Director {
         this.episodeReadyHandler = fn;
     }
 
+    /**
+     * Party mode (#307): audience votes steer turns (topic / roast via hidden instruction, next
+     * speaker on rotation turns, genre via the production card) and a queued human performer
+     * takes the next turn boundary.
+     */
+    public setPartySession(party: PartySession | null): void {
+        this.party = party;
+    }
+
     /** Current rolling scene-arc snapshot, or null before a scene starts / after it stops. */
     public getSceneArc(): SceneArcState | null {
         return this.sceneArc;
@@ -405,6 +421,8 @@ export class Director {
 
     /** Heuristic scene-arc + production update after a turn's text is finalized. No-op without an active arc. */
     private recordSceneBeat(agentId: string, text: string): void {
+        // Whatever the audience voted for this turn has now been played.
+        this.party?.endTurn();
         if (!text.trim()) return;
         const actBefore = this.sceneArc?.act;
         let cued = false;
@@ -545,15 +563,60 @@ export class Director {
         if (card.beat !== 'tag') this.callbacks.onShowCue?.('act_break');
     }
 
-    /** Compiled per-agent production hiddenInstruction (single compiler: productionPrompt.ts). */
+    /**
+     * Compiled per-agent production hiddenInstruction (single compiler: productionPrompt.ts),
+     * plus this turn's audience-vote directive when party mode has one in flight.
+     */
     private getProductionInstruction(agentId: string): string | undefined {
-        if (!this.productionCard) return undefined;
+        const party = this.getPartyInstruction(agentId);
+        if (!this.productionCard) return party;
         const closeAct = this.sceneArc?.act === 'close' ? buildArcPromptInjection(this.sceneArc) : null;
-        return compileProductionInstruction(this.productionCard, agentId, {
+        return mergeHiddenInstructions(compileProductionInstruction(this.productionCard, agentId, {
             nameOf: (id) => this.agentName(id),
             closeActInstruction: closeAct,
             act: this.sceneArc?.act ?? null,
-        });
+        }), party);
+    }
+
+    /**
+     * The audience's steering directive for the turn being generated. A genre vote goes onto the
+     * production card (it lasts the rest of the scene and fires the act-break sting); topic and
+     * roast votes last one turn.
+     */
+    private getPartyInstruction(agentId: string): string | undefined {
+        if (!this.party || !this.isRunning) return undefined;
+        const turn = this.party.beginTurn(this.manager.getAgents().map((a) => a.id));
+        if (!turn) return undefined;
+        if (turn.fresh && turn.directive.genre && this.productionCard) {
+            this.setSceneGenreShift(turn.directive.genre, this.productionCard.turnCount);
+        }
+        return compilePartyInstruction(turn.directive, (id) => this.agentName(id), agentId, {
+            includeGenre: !this.productionCard,
+        }) ?? undefined;
+    }
+
+    /**
+     * Human slot: when a human queued "my turn", wait (bounded) for their line. Null when nobody
+     * is queued, on timeout/pass, or when the run stopped meanwhile — the show never stalls.
+     */
+    private async takeHumanLine(run: SceneRun | null): Promise<HumanLine | null> {
+        const party = this.party;
+        if (!party?.isHumanQueued() || !this.isRunActive(run)) return null;
+        const name = party.getHumanName();
+        this.callbacks.onMessage('System', `🎤 ${name}, you're up — say your line (or pass).`, '#ffd700');
+        const line = await party.awaitHumanLine({ signal: run?.controller.signal });
+        if (!this.isRunActive(run)) return null;
+        if (!line) {
+            this.callbacks.onMessage('System', '🎤 No line — the mic goes back to the cast.', '#888');
+            return null;
+        }
+        this.callbacks.onMessage(name, line, '#ffffff');
+        return {
+            name,
+            line,
+            prompt: `${name}: "${line.replace(/"/g, "'")}"`,
+            hiddenInstruction: compileHumanReplyInstruction(name),
+        };
     }
 
     /**
@@ -577,6 +640,7 @@ export class Director {
                 (this.isRunActive(run) ? this.processScriptBeat(beat) : Promise.resolve()),
             stopScene: () => this.stopScene(run.id),
             waitForInput: () => (this.isRunActive(run) ? this.waitForInput() : Promise.resolve('')),
+            takeHumanLine: () => this.takeHumanLine(run),
             searchAndRecall: (topic: string) => this.searchAndRecall(topic),
             memoryManager: this.memoryManager,
             comedy: this.comedySession,
@@ -620,7 +684,11 @@ export class Director {
         this.comedySession.reset();
     }
 
-    public async playScenario(scenario: Scenario) {
+    /**
+     * @param options.resume live-session snapshot (#307): the conversation, rotation, scene arc,
+     *   production card and party state continue from it; the mode loop restarts from its top.
+     */
+    public async playScenario(scenario: Scenario, options: { resume?: LiveSessionResume } = {}) {
         if (!this.manager) {
             this.callbacks.onError('No manager available');
             return;
@@ -637,13 +705,13 @@ export class Director {
         };
         this.activeRun = run;
         try {
-            await this.playRun(scenario, run, previous);
+            await this.playRun(scenario, run, previous, options.resume ?? null);
         } finally {
             settle();
         }
     }
 
-    private async playRun(scenario: Scenario, run: SceneRun, previous: SceneRun | null): Promise<void> {
+    private async playRun(scenario: Scenario, run: SceneRun, previous: SceneRun | null, resume: LiveSessionResume | null): Promise<void> {
         if (previous) {
             // Stop the old scene (runs its save/teardown) and let its loop unwind
             // before the new scene resets shared conversation state.
@@ -658,6 +726,10 @@ export class Director {
         this.isRunning = true;
         this.interruptQueue = [];
         this.manager.resetConversation();
+        if (resume) {
+            this.manager.restoreConversation(resume.history, resume.agentIndex);
+            this.party?.restore(resume.live.party);
+        }
         this.guestAgent = null;
         this.guestRoster = null;
         this.guestExitPending = false;
@@ -678,10 +750,12 @@ export class Director {
 
         this.initComedySession(scenario);
         const turnBudget = estimateSceneTurnBudget(modeDef);
-        this.sceneArc = createSceneArc(scenario.title || scenario.description || scenario.type, turnBudget);
-        this.productionCard = createProductionCard(turnBudget, scenario.config?.production);
-        if (this.productionCard.beat === 'cold_open') this.onProductionBeatChanged();
-        if (this.productionCard.guestEntered) this.onGuestEntered();
+        this.sceneArc = resume?.sceneArc ?? createSceneArc(scenario.title || scenario.description || scenario.type, turnBudget);
+        this.productionCard = resume?.production ?? createProductionCard(turnBudget, scenario.config?.production);
+        if (resume) {
+            this.callbacks.onMessage('System', `⏯️ Resumed mid-scene · ${resume.history.length} messages · act: ${this.sceneArc.act}`, '#4ecdc4');
+        } else if (this.productionCard.beat === 'cold_open') this.onProductionBeatChanged();
+        if (this.productionCard.guestEntered && !this.productionCard.guestExited) this.onGuestEntered();
 
         try {
             const modeLoop = await loadModeLoop(scenario.type);
@@ -748,6 +822,9 @@ export class Director {
                 this.callbacks.musicControls.stopBeat();
             }
 
+            // A human waiting for their line is released; votes stay for the next scene.
+            this.party?.endScene();
+
             // Auto-save episode if meaningful content exists
             if (this.memoryManager && this.manager.getHistoryLength() > 2) {
                 try {
@@ -762,32 +839,7 @@ export class Director {
                     });
 
                     // Portable transcript for export / Director's Cut replay
-                    // The guest is not in the manager's roster; name them if they spoke so replay can too.
-                    const agents = this.guestRoster && history.some((m) => m.guestId)
-                        ? [...this.manager.getAgents(), this.guestRoster]
-                        : this.manager.getAgents();
-                    const episode = buildEpisodeFromHistory({
-                        history,
-                        agents,
-                        modelId: this.manager.getLoadedModelId(),
-                        episodeId: id,
-                        sceneState: {
-                            title: this.currentScenario?.title,
-                            description: this.currentScenario?.description,
-                            mode: this.currentScenario?.type,
-                            chaosLevel: this.chaosLevel,
-                            sceneArc: this.sceneArc ? {
-                                version: SCENE_ARC_SCHEMA_VERSION,
-                                premise: this.sceneArc.premise,
-                                act: this.sceneArc.act,
-                                turnCount: this.sceneArc.turnCount,
-                                estimatedTurns: this.sceneArc.estimatedTurns,
-                                runningGags: this.sceneArc.runningGags,
-                                beats: this.sceneArc.beats,
-                            } : undefined,
-                            production: this.productionCard ? snapshotProductionCard(this.productionCard) : undefined,
-                        },
-                    });
+                    const episode = this.buildEpisode(id);
                     setLastEpisode(episode);
                     if (this.memoryManager && history.length > 0) {
                         const scriptBeats = history.map(m => ({ speaker: m.role, line: m.content }));
@@ -819,6 +871,59 @@ export class Director {
         }
     }
 
+    /** Portable transcript of the live scene (guest named if they spoke), with arc + production snapshots. */
+    private buildEpisode(id: string): JokestersEpisode {
+        const history = this.manager.getHistory();
+        // The guest is not in the manager's roster; name them if they spoke so replay can too.
+        const agents = this.guestRoster && history.some((m) => m.guestId)
+            ? [...this.manager.getAgents(), this.guestRoster]
+            : this.manager.getAgents();
+        return buildEpisodeFromHistory({
+            history,
+            agents,
+            modelId: this.manager.getLoadedModelId(),
+            episodeId: id,
+            sceneState: {
+                title: this.currentScenario?.title,
+                description: this.currentScenario?.description,
+                mode: this.currentScenario?.type,
+                chaosLevel: this.chaosLevel,
+                sceneArc: this.sceneArc ? {
+                    version: SCENE_ARC_SCHEMA_VERSION,
+                    premise: this.sceneArc.premise,
+                    act: this.sceneArc.act,
+                    turnCount: this.sceneArc.turnCount,
+                    estimatedTurns: this.sceneArc.estimatedTurns,
+                    runningGags: this.sceneArc.runningGags,
+                    beats: this.sceneArc.beats,
+                } : undefined,
+                production: this.productionCard ? snapshotProductionCard(this.productionCard) : undefined,
+            },
+        });
+    }
+
+    /**
+     * Live-session snapshot (#307) of the running scene: the episode transcript plus
+     * `sceneState.live` (exact conversation, rotation, party votes). Null when no scene is running
+     * or nothing has been said yet (an episode needs at least one turn).
+     */
+    public captureLiveSession(): JokestersEpisode | null {
+        if (!this.isRunning || !this.currentScenario) return null;
+        const episode = this.buildEpisode(new Date().toISOString().replace(/[:.]/g, '-'));
+        if (episode.turns.length === 0) return null;
+        const seed = this.callbacks.getSeed?.();
+        return attachLiveSession(episode, {
+            mode: String(this.currentScenario.type),
+            title: this.currentScenario.title,
+            description: this.currentScenario.description,
+            chaosLevel: this.chaosLevel,
+            ...(seed !== undefined ? { seed } : {}),
+            history: toLiveMessages(this.manager.getHistory()),
+            agentIndex: this.manager.getAgentIndex(),
+            party: this.party?.snapshot() ?? { ballots: [], standingGenre: null, humanQueued: false, humanName: '' },
+        });
+    }
+
     public async handleInterrupt(text: string) {
         if (!this.isRunning) return;
 
@@ -838,6 +943,8 @@ export class Director {
     }
 
     public handleUserMessage(text: string) {
+        // Party human slot: the chat box answers "your turn" before any mode-level waitForInput.
+        if (this.party?.isAwaitingHuman() && this.party.submitHumanLine(text)) return;
         if (this.inputPromise) {
             this.inputPromise.resolve(text);
             this.inputPromise = null;
@@ -901,12 +1008,24 @@ export class Director {
     private async processTurn(inputText: string, run: SceneRun | null = this.activeRun) {
         if (!this.manager || !this.isRunActive(run)) return;
 
+        // Party human slot (#307): a queued human's line becomes this turn's prompt. Waits before
+        // the turn starts, so no actor is left in a thinking pose while the human talks.
+        const human = await this.takeHumanLine(run);
+        if (!this.isRunActive(run)) return;
+        if (human) inputText = human.prompt;
+
         try {
             // A persona guest takes the floor on their entrance and every Nth turn after; the
             // five-agent rotation does not advance for those turns.
             this.turnInFlight = true;
             const guestTurn = !!this.guestAgent && !!this.productionCard && isGuestTurn(this.productionCard);
-            const currentAgent = guestTurn && this.guestAgent ? this.guestAgent : this.manager.getCurrentAgent();
+            // Audience "next speaker" vote: rotation turns only (a guest's turn is the guest's).
+            const roster = this.manager.getAgents();
+            const votedSpeakerId = !guestTurn && this.party ? this.party.takeSpeakerVote(roster.map((a) => a.id)) : null;
+            const votedSpeaker = votedSpeakerId ? roster.find((a) => a.id === votedSpeakerId) ?? null : null;
+            const currentAgent = guestTurn && this.guestAgent
+                ? this.guestAgent
+                : votedSpeaker ?? this.manager.getCurrentAgent();
             const arcTag = this.productionCard ? arcEmotionTag(this.productionCard, currentAgent.id, this.sceneArc?.act) : null;
 
             await this.callbacks.onTurnStart(currentAgent.id);
@@ -935,7 +1054,8 @@ export class Director {
                 effectivePrompt = effectivePrompt.replace(/\bSFX:[a-zA-Z0-9_-]+\b/gi, ' ').replace(/\s{2,}/g, ' ').trim();
             }
 
-            if (this.interruptQueue.length > 0) {
+            // A human performer's line owns this turn; a queued heckle waits for the next one.
+            if (!human && this.interruptQueue.length > 0) {
                 const heckle = this.interruptQueue.shift();
                 this.callbacks.onMessage('Heckler', `"${heckle}"`, '#ff0000');
                 effectivePrompt = `(HECKLER INTERRUPT: A heckler just shouted: "${heckle}". React to this immediately! Ignore the previous topic for a moment.)`;
@@ -994,9 +1114,9 @@ export class Director {
             const chatOptions = {
                 maxTokens: pacing.maxTokens,
                 seed: turnSeed,
-                hiddenInstruction: this.getProductionInstruction(currentAgent.id),
+                hiddenInstruction: mergeHiddenInstructions(this.getProductionInstruction(currentAgent.id), human?.hiddenInstruction),
             };
-            if (guestTurn) {
+            if (guestTurn || votedSpeaker) {
                 await this.manager.chatForAgent(currentAgent.id, effectivePrompt, onSentence, chatOptions);
             } else {
                 await this.manager.chat(effectivePrompt, onSentence, chatOptions);
@@ -1021,6 +1141,7 @@ export class Director {
         } catch (error) {
             console.error('Turn Error:', error);
             this.turnInFlight = false;
+            this.party?.endTurn();
             if (!this.isRunActive(run)) return; // stale turn: its scene is already over
             this.callbacks.onError(error);
             this.stopScene(run?.id);

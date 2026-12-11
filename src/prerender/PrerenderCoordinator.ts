@@ -39,6 +39,22 @@ export interface PrerenderMetricsSnapshot {
 type TurnOptions = { maxTokens?: number; seed?: number; hiddenInstruction?: string }
 
 /**
+ * Upper bound on how long `invalidateAndDrain` waits for a stale batch to unwind before the
+ * caller generates live anyway (the batch is aborted + interrupted, so this is rarely reached).
+ */
+export const PRERENDER_DRAIN_TIMEOUT_MS = 4000
+
+function settleWithin(p: Promise<unknown>, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms)
+    void p.then(
+      () => { clearTimeout(timer); resolve(true) },
+      () => { clearTimeout(timer); resolve(true) },
+    )
+  })
+}
+
+/**
  * Coordinates LLM turn prerender + TTS sentence prep with cancel/epoch safety.
  *
  * Flow: fillInitial / refill → turns[] with audioPromises → takeTurn → play
@@ -50,7 +66,13 @@ export class PrerenderCoordinator {
   private filling = false
   private cancelled = false
   private depth: PrerenderDepthBudget = computePrerenderDepth(4096)
-  private refillPromise: Promise<void> | null = null
+  /**
+   * Identity of the refill that owns the refill slot. A token (not the promise) so a refill whose
+   * body settles synchronously can still release the slot it was given.
+   */
+  private refillTicket: object | null = null
+  /** The batch generation running on the engine right now (initial fill or refill), if any. */
+  private inFlight: { promise: Promise<unknown>; controller: AbortController } | null = null
 
   private interTurnGaps: number[] = []
   private ttfaSamples: number[] = []
@@ -101,9 +123,66 @@ export class PrerenderCoordinator {
     this.cancelled = true
     this.turns = []
     this.filling = false
-    this.refillPromise = null
+    this.refillTicket = null
+    this.inFlight?.controller.abort()
     this.speechQueue.clearPrerendered()
     console.log(`[Prerender] Cancelled (gen=${this.generation}): ${reason}`)
+  }
+
+  /**
+   * Soft invalidation for an interrupt that changes what the *next* turn should be (audience
+   * vote, human turn): bumps the epoch and drops queued turns + TTS cache like `cancel`, but the
+   * scene keeps going — later refills still run (`cancel` leaves the coordinator inert until
+   * `beginScene`).
+   */
+  invalidate(reason = 'invalidate'): void {
+    this.generation++
+    this.turns = []
+    // The stale batch still occupies the engine: it keeps the refill slot (refillTicket) until it
+    // settles, so no new refill starts beside it; `filling` only tracks the current generation.
+    this.filling = false
+    this.inFlight?.controller.abort()
+    this.speechQueue.clearPrerendered()
+    console.log(`[Prerender] Invalidated (gen=${this.generation}): ${reason}`)
+  }
+
+  /**
+   * `invalidate`, then wait (bounded) for any batch still generating to stop, so the live turn
+   * that follows never runs on the engine concurrently with a stale prerender batch. The batch is
+   * aborted between turns and its current generation interrupted. Resolves true when nothing was
+   * left running, false when the wait timed out.
+   */
+  async invalidateAndDrain(reason = 'invalidate', timeoutMs = PRERENDER_DRAIN_TIMEOUT_MS): Promise<boolean> {
+    this.invalidate(reason)
+    return this.drain(timeoutMs, true)
+  }
+
+  /** Wait (bounded) for the in-flight batch, optionally interrupting its current generation. */
+  async drain(timeoutMs = PRERENDER_DRAIN_TIMEOUT_MS, interrupt = false): Promise<boolean> {
+    const running = this.inFlight
+    if (!running) return true
+    if (interrupt) {
+      running.controller.abort()
+      try {
+        await (this.manager as Partial<Pick<GroupChatManager, 'interrupt'>>).interrupt?.()
+      } catch { /* non-fatal: the batch still stops at its next turn boundary */ }
+    }
+    return settleWithin(running.promise, timeoutMs)
+  }
+
+  /** True while a batch is generating on the engine (initial fill or refill). */
+  hasBatchInFlight(): boolean {
+    return this.inFlight !== null
+  }
+
+  private track<T>(promise: Promise<T>, controller: AbortController): Promise<T> {
+    const entry = { promise, controller }
+    this.inFlight = entry
+    void promise.then(
+      () => { if (this.inFlight === entry) this.inFlight = null },
+      () => { if (this.inFlight === entry) this.inFlight = null },
+    )
+    return promise
   }
 
   /** Soft reset for a new scene without discarding metrics history. */
@@ -126,15 +205,18 @@ export class PrerenderCoordinator {
       return 0
     }
 
+    // A stale batch from the previous scene must not share the engine with this one.
+    if (this.inFlight) await this.drain(PRERENDER_DRAIN_TIMEOUT_MS, true)
+
     const gen = this.generation
     this.cancelled = false
     this.filling = true
 
     try {
-      const raw = await this.manager.prerenderTurns(
-        initialPrompt,
-        this.depth.initialTurns,
-        options,
+      const controller = new AbortController()
+      const raw = await this.track(
+        this.manager.prerenderTurns(initialPrompt, this.depth.initialTurns, { ...options, signal: controller.signal }),
+        controller,
       )
       if (gen !== this.generation || this.cancelled) {
         console.log('[Prerender] Initial fill discarded (stale generation)')
@@ -166,17 +248,19 @@ export class PrerenderCoordinator {
       // Already have something and no min — skip
       if (this.turns.length > 0) return
     }
-    if (this.filling || this.refillPromise) return
+    if (this.filling || this.refillTicket) return
     if (this.cancelled) return
 
     const gen = this.generation
     this.filling = true
-    this.refillPromise = (async () => {
+    const controller = new AbortController()
+    const ticket = {}
+    this.refillTicket = ticket
+    void (async () => {
       try {
-        const raw = await this.manager.prerenderTurns(
-          continuePrompt,
-          this.depth.batchSize,
-          options,
+        const raw = await this.track(
+          this.manager.prerenderTurns(continuePrompt, this.depth.batchSize, { ...options, signal: controller.signal }),
+          controller,
         )
         if (gen !== this.generation || this.cancelled) {
           console.log('[Prerender] Background refill discarded (stale)')
@@ -191,7 +275,8 @@ export class PrerenderCoordinator {
         console.error('[Prerender] Background refill failed:', e)
       } finally {
         if (gen === this.generation) this.filling = false
-        this.refillPromise = null
+        // Only release our own slot: after a cancel a newer refill may already own it.
+        if (this.refillTicket === ticket) this.refillTicket = null
       }
     })()
   }

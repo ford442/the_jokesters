@@ -14,6 +14,10 @@ import { createDirectorBridge } from './directorBridge'
 import type { Director } from '../Director/Director'
 import type { AppServices } from './services'
 import type { Scope } from '../utils/lifecycle'
+import { AudienceFeedbackDriver } from '../comedy/audienceFeedback'
+import { PartySession } from '../party/PartySession'
+import { describeDirective } from '../party/partyVotes'
+import { wirePartyPanel } from './partyPanel'
 
 export interface SceneControllerDeps {
   agents: Agent[]
@@ -73,6 +77,28 @@ export function wireSceneController(deps: SceneControllerDeps): void {
   updateNextAgentUI(groupChatManager)
   updateVRAMInfoBar(groupChatManager)
 
+  // One rate limiter for every audience reaction: quality-scored jokes (Director + classic improv)
+  // and landed party votes share it, so votes can't stack applause on top of a joke's.
+  const audienceFeedback = new AudienceFeedbackDriver({
+    triggerReaction: (reaction) => stage.triggerAudienceReaction(reaction),
+    playSfx: (name) => { void sfx.play(name) },
+    onBitDied: () => music.cue('bit_died'),
+  })
+
+  // Party mode (#307): local votes + human slot, shared by the Director and the classic loop.
+  const party = new PartySession()
+  scope.add(() => party.dispose())
+  const agentName = (id: string) => groupChatManager.getAgents().find((a) => a.id === id)?.name ?? id
+  party.setSinks({
+    onApplied: (directive) => {
+      // chatLog renders HTML; cast-card names are user-supplied text.
+      const text = describeDirective(directive, agentName).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
+      chatLog.addMessage('Audience', text, '#ffd700')
+      // The crowd cheers its own vote landing — through the same limiter as joke reactions.
+      audienceFeedback.handleEvent({ reaction: 'cheer', sfx: 'applause', score: 10 })
+    },
+  })
+
   let directorRef: Director | null = null
 
   const getDirector = () => directorRef
@@ -87,6 +113,7 @@ export function wireSceneController(deps: SceneControllerDeps): void {
     seedInput: dom.seedInput,
     ttsStepsSlider: dom.ttsStepsSlider,
     speakAndVisualize,
+    audienceFeedback,
     onSceneStop: () => {
       music.stopBeat()
       updateNextAgentUI(groupChatManager)
@@ -95,6 +122,7 @@ export function wireSceneController(deps: SceneControllerDeps): void {
   })
   const director = directorRef
   scope.add(() => director.dispose())
+  director.setPartySession(party)
 
   wireChatController({
     services,
@@ -132,7 +160,7 @@ export function wireSceneController(deps: SceneControllerDeps): void {
     improvModeControls.style.display = 'block'
   })
 
-  wireImprovController({
+  const improv = wireImprovController({
     services,
     agents,
     groupChatManager,
@@ -145,7 +173,23 @@ export function wireSceneController(deps: SceneControllerDeps): void {
     speakAndVisualize,
     prerenderAhead,
     getDirector,
+    party,
+    audienceFeedback,
   })
+
+  const partyRoot = document.getElementById('party-panel-root')
+  if (partyRoot) {
+    wirePartyPanel({
+      root: partyRoot,
+      party,
+      scope,
+      getAgents: () => groupChatManager.getAgents(),
+      isSceneRunning: () => improv.isSceneRunning(),
+      captureLiveSession: () => improv.captureLiveSession(),
+      resumeLiveSession: (resume) => improv.resumeLiveSession(resume),
+      notify: (text, color) => chatLog.addMessage('System', text, color ?? '#888'),
+    })
+  }
 
   wireEpisodeUi({
     services,

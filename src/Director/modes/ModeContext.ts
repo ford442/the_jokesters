@@ -24,6 +24,12 @@ export interface ModeContext {
     processScriptBeat: (beat: ScriptBeat) => Promise<void>;
     stopScene: () => void;
     waitForInput: () => Promise<string>;
+    /**
+     * Party human slot (#307): when a human queued "my turn", waits (bounded) for their line and
+     * returns it with the prompt/hidden instruction for the agent who answers; null otherwise
+     * (nobody queued, timeout, pass, scene stopped). Optional so lightweight test contexts can omit it.
+     */
+    takeHumanLine?: () => Promise<HumanLine | null>;
     searchAndRecall: (topic: string) => Promise<string | null>;
     memoryManager: MemoryManager | null;
     /** Scene comedy memory — callbacks + quality gate. Null when mode opts out. */
@@ -49,6 +55,16 @@ export interface ModeContext {
     getArcEmotionTag?: (agentId: string) => string | null;
     /** Scene production card controls (episode beats etc.). Optional for lightweight test contexts. */
     production?: ProductionControls;
+}
+
+/** A human performer's line, ready to become the next agent turn's prompt. */
+export interface HumanLine {
+    name: string;
+    line: string;
+    /** User-message text that enters history (`Name: "line"`). */
+    prompt: string;
+    /** Hidden instruction for the agent answering the human. */
+    hiddenInstruction: string;
 }
 
 export interface ProductionControls {

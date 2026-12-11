@@ -368,6 +368,7 @@ export function getAppTemplate(): string {
               <button id="start-improv-btn" class="primary-btn">Start Scene</button>
               <button id="stop-improv-btn" class="secondary-btn" style="display: none;">Stop Scene</button>
             </div>
+            <div id="party-panel-root" class="party-panel-root" role="region" aria-label="Party mode: audience votes and your turn"></div>
           </div>
 
           <!-- Episode export / import / replay (shown after scene stop or import) -->
