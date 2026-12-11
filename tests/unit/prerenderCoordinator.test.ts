@@ -144,3 +144,78 @@ describe('PrerenderCoordinator', () => {
     expect(coordinator.takeTurn()?.response).toBe('fresh')
   })
 })
+
+describe('PrerenderCoordinator — party-mode invalidation (#307)', () => {
+  it('invalidate drops queued turns but, unlike cancel, later refills still run', async () => {
+    const prerenderTurns = vi.fn(async () => [makeTurn('comedian', 'a'), makeTurn('philosopher', 'b')])
+    const manager = { prerenderTurns } as unknown as GroupChatManager
+    const speechQueue = fakeSpeechQueue()
+    const coordinator = new PrerenderCoordinator(manager, fakeAudioEngine(), speechQueue)
+
+    await coordinator.fillInitial('seed')
+    expect(coordinator.getQueueDepth()).toBeGreaterThan(0)
+
+    coordinator.invalidate('audience vote')
+    expect(coordinator.getQueueDepth()).toBe(0)
+    expect(coordinator.takeTurn()).toBeNull()
+    expect(speechQueue.clearPrerendered).toHaveBeenCalled()
+
+    coordinator.refillInBackground('continue')
+    await vi.waitFor(() => expect(coordinator.getQueueDepth()).toBeGreaterThan(0))
+  })
+
+  it('invalidateAndDrain aborts the running batch, interrupts the engine and waits for it to stop', async () => {
+    const pending = deferred<RawTurn[]>()
+    let seenSignal: AbortSignal | undefined
+    const prerenderTurns = vi.fn((_p: string, _n: number, opts: { signal?: AbortSignal }) => {
+      seenSignal = opts.signal
+      return pending.promise
+    })
+    const interrupt = vi.fn(async () => { pending.resolve([makeTurn('comedian', 'partial')]) })
+    const manager = { prerenderTurns, interrupt } as unknown as GroupChatManager
+    const coordinator = new PrerenderCoordinator(manager, fakeAudioEngine(), fakeSpeechQueue())
+
+    coordinator.refillInBackground('continue')
+    expect(coordinator.hasBatchInFlight()).toBe(true)
+
+    const drained = await coordinator.invalidateAndDrain('human turn', 1000)
+    expect(drained).toBe(true)
+    expect(seenSignal?.aborted).toBe(true)
+    expect(interrupt).toHaveBeenCalledTimes(1)
+    expect(coordinator.hasBatchInFlight()).toBe(false)
+    // The stale batch landed after the epoch bump: nothing from it may be played.
+    await new Promise((r) => setTimeout(r, 0))
+    expect(coordinator.getQueueDepth()).toBe(0)
+  })
+
+  it('no new refill starts beside a stale batch that is still generating after invalidate', async () => {
+    const stale = deferred<RawTurn[]>()
+    const prerenderTurns = vi
+      .fn()
+      .mockImplementationOnce(() => stale.promise)
+      .mockImplementation(async () => [makeTurn('scientist', 'fresh')])
+    const manager = { prerenderTurns } as unknown as GroupChatManager
+    const coordinator = new PrerenderCoordinator(manager, fakeAudioEngine(), fakeSpeechQueue())
+
+    coordinator.refillInBackground('continue')
+    coordinator.invalidate('audience vote')
+    coordinator.refillInBackground('continue')
+    expect(prerenderTurns).toHaveBeenCalledTimes(1)
+
+    stale.resolve([makeTurn('comedian', 'stale')])
+    await vi.waitFor(() => expect(coordinator.hasBatchInFlight()).toBe(false))
+    await new Promise((r) => setTimeout(r, 0))
+    coordinator.refillInBackground('continue')
+    expect(prerenderTurns).toHaveBeenCalledTimes(2)
+    await vi.waitFor(() => expect(coordinator.getQueueDepth()).toBe(1))
+    expect(coordinator.takeTurn()?.response).toBe('fresh')
+  })
+
+  it('drain times out (false) when a batch will not stop', async () => {
+    const never = new Promise<RawTurn[]>(() => {})
+    const manager = { prerenderTurns: vi.fn(() => never) } as unknown as GroupChatManager
+    const coordinator = new PrerenderCoordinator(manager, fakeAudioEngine(), fakeSpeechQueue())
+    coordinator.refillInBackground('continue')
+    await expect(coordinator.invalidateAndDrain('vote', 10)).resolves.toBe(false)
+  })
+})

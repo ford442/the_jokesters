@@ -1203,3 +1203,83 @@ input:focus, textarea:focus {
     align-items: center;
     flex-wrap: wrap;
 }
+
+/* Party mode panel (#307): audience votes, human slot, live-session snapshot */
+.party-panel-root {
+  margin-top: 10px;
+}
+
+.party-panel {
+  border: 1px solid #333;
+  border-radius: 6px;
+  padding: 6px 8px;
+  background: rgba(255, 215, 0, 0.04);
+  font-size: 0.85em;
+}
+
+.party-panel summary {
+  cursor: pointer;
+  color: #ffd700;
+  font-weight: bold;
+}
+
+.party-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.party-label {
+  color: #888;
+  min-width: 84px;
+  font-size: 0.9em;
+}
+
+.party-btn {
+  font-size: 0.8em;
+  padding: 3px 7px;
+}
+
+/* .episode-btn is all !important; the voter's own pick must still stand out. */
+.party-btn.party-btn-mine {
+  border-color: #ffd700 !important;
+  color: #ffd700 !important;
+  background: #3a3000 !important;
+}
+
+.party-panel input[type="text"].party-input {
+  padding: 4px 8px;
+  font-size: 0.9em;
+  margin: 0;
+}
+
+.party-input {
+  flex: 1;
+  min-width: 120px;
+  background: #0f3460;
+  border: 1px solid #444;
+  color: white;
+  padding: 3px 6px;
+  border-radius: 4px;
+  font-size: 0.9em;
+}
+
+.party-your-turn {
+  border: 1px solid #ffd700;
+  border-radius: 4px;
+  padding: 4px;
+}
+
+.party-countdown {
+  color: #ffd700;
+  min-width: 32px;
+  text-align: right;
+}
+
+.party-status {
+  margin-top: 6px;
+  color: #aaa;
+  font-size: 0.85em;
+}

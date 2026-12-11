@@ -25,11 +25,13 @@ export interface DirectorBridgeDeps {
   ttsStepsSlider: HTMLInputElement
   speakAndVisualize: SpeakAndVisualizeFn
   onSceneStop?: () => void
+  /** Shared, rate-limited audience reaction driver (one limiter for jokes and party votes). */
+  audienceFeedback?: AudienceFeedbackDriver
 }
 
 /** Create Director with app audio/visual callbacks (lazy mode loads happen in playScenario). */
 export function createDirectorBridge(deps: DirectorBridgeDeps): Director {
-  const audienceFeedback = new AudienceFeedbackDriver({
+  const audienceFeedback = deps.audienceFeedback ?? new AudienceFeedbackDriver({
     triggerReaction: (reaction) => deps.stage.triggerAudienceReaction(reaction),
     playSfx: (name) => { void deps.services.sfx.play(name) },
     onBitDied: () => deps.services.music.cue('bit_died'),

@@ -54,6 +54,8 @@ src/
   audio/showAudioBus.ts     Master bus (TTS + SFX + music) + recording tap
   recording/ClipRecorder.ts Rolling "clip last 30 s" (WebM ring / WebCodecs+mp4-muxer MP4)
   cast/                     Cast editor: card schema (zod), apply, IndexedDB avatars
+  party/                    Party mode (#307): local votes (partyVotes), PartySession (turn-boundary directive + human slot), live-session snapshot (sceneState.live)
+  app/partyPanel.ts         Party panel UI: vote buttons, "my turn", save/resume live session
   script/                   Script Player boot path (`?mode=script`, `?script=<url>`): zod packet → episode → replayEpisode, no LLM
   cast/defaultCast.ts       The one roster: 5 shipped agents, default-on trio, persona suffix
   ui/dashboard/             Cloud dashboard modal: auth / history / deltas / sync / analytics (DOM via h(), no innerHTML)

@@ -138,9 +138,18 @@ export async function chatForAgentWithComedy(
   } = {},
 ): Promise<string | null> {
   const { qualityGate = true } = options;
-  const enrichedPrompt = withComedyPrompt(ctx, prompt, options.callbackChance ?? 0.25);
+  // Party human slot (#307): a queued human speaks first; this agent answers them within the
+  // mode's own prompt (the mode keeps its speaker — its onSpeak closure is bound to that voice).
+  const human = ctx.takeHumanLine ? await ctx.takeHumanLine() : null;
+  if (ctx.takeHumanLine && !ctx.isRunning()) return null;
+  const turnPrompt = human ? `${human.prompt}\n${prompt}` : prompt;
+  const enrichedPrompt = withComedyPrompt(ctx, turnPrompt, options.callbackChance ?? 0.25);
   const planned = applyComedySamplingPlan(planComedySampling(ctx), options.chatOptions);
-  const hiddenInstruction = mergeHiddenInstructions(ctx.getProductionInstruction?.(agentId), planned?.hiddenInstruction);
+  const hiddenInstruction = mergeHiddenInstructions(
+    ctx.getProductionInstruction?.(agentId),
+    planned?.hiddenInstruction,
+    human?.hiddenInstruction,
+  );
   const chatOptions = hiddenInstruction ? { ...planned, hiddenInstruction } : planned;
 
   await ctx.callbacks.onTurnStart(agentId);

@@ -21,6 +21,15 @@ import { wireProductionCardPanel } from './productionCardUi'
 import { AudienceFeedbackDriver } from '../comedy/audienceFeedback'
 import { isSpeakableText, isVicunaModel } from '../chat/speakableText'
 import type { AppServices } from './services'
+import type { PartySession } from '../party/PartySession'
+import { compileHumanReplyInstruction, compilePartyInstruction } from '../party/partyVotes'
+import { attachLiveSession, CLASSIC_IMPROV_MODE, toLiveMessages } from '../party/liveSession'
+import type { LiveSessionResume } from '../party/liveSession'
+import { buildEpisodeFromHistory } from '../episode'
+import type { JokestersEpisode } from '../episode'
+import { mergeHiddenInstructions } from '../Director/productionPrompt'
+
+const CONTINUE_PROMPT = '(Reply naturally to the last thing said)'
 
 export interface ImprovControllerDeps {
   services: AppServices
@@ -35,6 +44,19 @@ export interface ImprovControllerDeps {
   speakAndVisualize: SpeakAndVisualizeFn
   prerenderAhead: PrerenderAheadFn
   getDirector: () => Director | null
+  /** Party mode (#307): audience votes + human slot, shared with the Director. */
+  party: PartySession
+  /** Shared, rate-limited audience reaction driver (one limiter for jokes and votes). */
+  audienceFeedback?: AudienceFeedbackDriver
+}
+
+/** What the party panel needs from the scene owner (snapshot / resume). */
+export interface ImprovControllerApi {
+  /** Live-session snapshot of the running scene, or null (nothing running / nothing said yet). */
+  captureLiveSession(): JokestersEpisode | null
+  /** Stop whatever runs and continue the snapshot's scene. Resolves when that scene ends. */
+  resumeLiveSession(resume: LiveSessionResume): Promise<void>
+  isSceneRunning(): boolean
 }
 
 function calculatePacing(modelId: string | null) {
@@ -63,7 +85,7 @@ function calculatePacing(modelId: string | null) {
   }
 }
 
-export function wireImprovController(deps: ImprovControllerDeps): void {
+export function wireImprovController(deps: ImprovControllerDeps): ImprovControllerApi {
   const {
     agents,
     groupChatManager,
@@ -76,6 +98,7 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
     speakAndVisualize,
     prerenderAhead,
     getDirector,
+    party,
   } = deps
 
   const coordinator = new PrerenderCoordinator(groupChatManager, audioEngine, speechQueue)
@@ -87,11 +110,29 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
   // outside Director/ComedySession, so it needs its own audience-feedback wiring —
   // scored fresh at actual speak time (see the two waitUntilFinished() call sites below),
   // never at generation/prerender time.
-  const audienceFeedback = new AudienceFeedbackDriver({
+  const audienceFeedback = deps.audienceFeedback ?? new AudienceFeedbackDriver({
     triggerReaction: (reaction) => stage.triggerAudienceReaction(reaction),
     playSfx: (name) => { void deps.services.sfx.play(name) },
     onBitDied: () => deps.services.music.cue('bit_died'),
   })
+
+  const rosterIds = () => groupChatManager.getAgents().map((a) => a.id)
+  const nameOf = (id: string) => groupChatManager.getAgents().find((a) => a.id === id)?.name ?? id
+
+  /** The classic loop has no production card: an audience genre vote rides every turn from here on. */
+  const standingGenreInstruction = (): string | undefined => {
+    const genre = party.getStandingGenre()
+    return genre ? `The scene is now playing as a ${genre}. Keep the characters, stay in that genre.` : undefined
+  }
+
+  /**
+   * Background refill — skipped while a vote or human turn is pending: the batch would be stale
+   * the moment it lands (the next boundary invalidates it anyway), and it would hold the engine.
+   */
+  const refillIfClear = () => {
+    if (!isImprovRunning || party.hasPendingTurnChange()) return
+    coordinator.refillInBackground(CONTINUE_PROMPT, { hiddenInstruction: standingGenreInstruction() })
+  }
 
   const sceneTitleInput = document.getElementById('scene-title') as HTMLInputElement
   const sceneDescriptionInput = document.getElementById('scene-description') as HTMLTextAreaElement
@@ -103,6 +144,12 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
   const readProductionCard = wireProductionCardPanel(agents)
 
   let isImprovRunning = false
+  /**
+   * Bumped by every scene start. A stopped scene's loop can still be unwinding (awaiting speech or
+   * the engine) when the next one starts (stop → resume); its checks and teardown key on the token
+   * so it neither keeps running under the new scene's flag nor resets the new scene's UI.
+   */
+  let sceneToken = 0
 
   const refreshHud = () => updatePrerenderHud(coordinator.getMetrics())
 
@@ -199,20 +246,19 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
     updateNextAgentUI(groupChatManager)
     refreshHud()
 
-    if (isImprovRunning) {
-      coordinator.refillInBackground('(Reply naturally to the last thing said)')
-      refreshHud()
-    }
+    refillIfClear()
+    refreshHud()
   }
 
-  const processTurn = async (inputText: string, silentCritique?: string) => {
+  /** Live turn. `speakerId` (audience "next speaker" vote) takes the floor out of rotation order. */
+  const processTurn = async (inputText: string, silentCritique?: string, speakerId?: string) => {
     try {
       coordinator.markLiveSource()
       const turnStart = coordinator.markTurnStart()
       const pacing = calculatePacing(groupChatManager.getLoadedModelId())
       console.log(`[Director] Live turn · pacing: ${pacing.type}`)
 
-      const currentAgentId = groupChatManager.getCurrentAgent().id
+      const currentAgentId = speakerId ?? groupChatManager.getCurrentAgent().id
       const agent = agents.find(a => a.id === currentAgentId)!
 
       stage.setActiveActor(currentAgentId)
@@ -236,7 +282,7 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
       let reacted = false
       let firstAudio = true
 
-      const result = await groupChatManager.chat(effectivePrompt, (sentence) => {
+      const onSentence = (sentence: string) => {
         if (!clearedThinking) {
           stage.setThinking(currentAgentId, false)
           stage.setActiveActor(currentAgentId)
@@ -282,7 +328,11 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
               : contentSpan.textContent + displaySentence + ' '
         }
         chatLogEl.scrollTop = chatLogEl.scrollHeight
-      }, { maxTokens: pacing.maxTokens, seed: turnSeed, hiddenInstruction: silentCritique })
+      }
+      const chatOptions = { maxTokens: pacing.maxTokens, seed: turnSeed, hiddenInstruction: silentCritique || undefined }
+      const result = speakerId
+        ? await groupChatManager.chatForAgent(speakerId, effectivePrompt, onSentence, chatOptions)
+        : await groupChatManager.chat(effectivePrompt, onSentence, chatOptions)
 
       if (!result.response) {
         messageDiv.remove()
@@ -291,9 +341,7 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
         updateNextAgentUI(groupChatManager)
         updateVRAMInfoBar(groupChatManager)
         refreshHud()
-        if (isImprovRunning) {
-          coordinator.refillInBackground('(Reply naturally to the last thing said)')
-        }
+        refillIfClear()
         return
       }
 
@@ -312,9 +360,7 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
       refreshHud()
 
       // Background LLM refill after live turns too
-      if (isImprovRunning) {
-        coordinator.refillInBackground('(Reply naturally to the last thing said)')
-      }
+      refillIfClear()
     } catch (error) {
       console.error('Turn Error:', error)
       try {
@@ -356,7 +402,12 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
     }
   }
 
-  const startRegisteredModeScene = async (modeId: string, title: string, description: string) => {
+  const startRegisteredModeScene = async (
+    modeId: string,
+    title: string,
+    description: string,
+    resume: LiveSessionResume | null = null,
+  ) => {
     const director = getDirector()
     if (!director) {
       chatLog.addMessage('System', 'Director not ready — reload the page', '#ff6b6b')
@@ -375,6 +426,7 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
     speechQueue.stop()
     speechQueue.clearPrerendered()
 
+    const token = ++sceneToken
     try {
       isImprovRunning = true
       await director.playScenario({
@@ -382,7 +434,7 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
         title,
         description,
         config: { chaosLevel: parseInt(chaosSlider.value, 10), production: readProductionCard() },
-      })
+      }, resume ? { resume } : {})
     } catch (error) {
       console.error('Mode scene error:', error)
       const cat = GroupChatManager.getErrorCategory(error)
@@ -397,13 +449,15 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
       } as const
       chatLog.addMessage('System', msgs[cat] ?? msgs.unknown, '#ff6b6b')
     } finally {
-      isImprovRunning = false
-      resetSceneUi()
-      finalizeEpisodeExport(title, description, modeId)
+      if (token === sceneToken) {
+        isImprovRunning = false
+        resetSceneUi()
+        finalizeEpisodeExport(title, description, modeId)
+      }
     }
   }
 
-  const startImprovScene = async () => {
+  const startImprovScene = async (resume: LiveSessionResume | null = null) => {
     const title = sceneTitleInput.value.trim()
     const description = sceneDescriptionInput.value.trim()
     const modeId = modeBrowser.modeId
@@ -415,8 +469,8 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
 
     modeBrowser.recordStart()
 
-    if (modeId !== 'improv') {
-      await startRegisteredModeScene(modeId, title, description)
+    if (modeId !== CLASSIC_IMPROV_MODE) {
+      await startRegisteredModeScene(modeId, title, description, resume)
       return
     }
 
@@ -426,12 +480,18 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
     stopImprovBtn.style.display = 'inline-block'
     hideEpisodeExportBar()
 
-    chatLog.addMessage('System', `🎭 Starting improv scene: "${title}"`, '#4ecdc4')
+    chatLog.addMessage('System', `🎭 ${resume ? 'Resuming' : 'Starting'} improv scene: "${title}"`, '#4ecdc4')
     chatLog.addMessage('System', description, '#4ecdc4')
 
+    const token = ++sceneToken
+    const live = () => isImprovRunning && token === sceneToken
     try {
       isImprovRunning = true
       groupChatManager.resetConversation()
+      if (resume) {
+        groupChatManager.restoreConversation(resume.history, resume.agentIndex)
+        party.restore(resume.live.party)
+      }
       coordinator.beginScene()
       speechQueue.stop()
       speechQueue.clearPrerendered()
@@ -442,7 +502,9 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
 
       const initialPrompt = `You are participating in an improv comedy scene with other characters.\nScene: "${title}"\nDescription: ${description}\n\nStart the scene with your character's perspective. Be creative, stay in character, and keep your response brief (2-3 sentences). ###`
 
-      if (depth.initialTurns > 0) {
+      if (resume) {
+        chatLog.addMessage('System', `⏯️ Resumed mid-scene · ${resume.history.length} messages`, '#4ecdc4')
+      } else if (depth.initialTurns > 0) {
         chatLog.addMessage('System', '🎬 Prerendering opening dialogue…', '#888')
         const n = await coordinator.fillInitial(initialPrompt)
         if (n > 0) {
@@ -455,7 +517,7 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
       }
       refreshHud()
 
-      const first = coordinator.takeTurn()
+      const first = resume ? null : coordinator.takeTurn()
       if (first) {
         await playPrerenderedTurn(first)
       } else if (groupChatManager.getHistoryLength() === 0) {
@@ -464,9 +526,9 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
         await processTurn(seed)
       }
 
-      while (isImprovRunning) {
+      while (live()) {
         await new Promise(r => setTimeout(r, 400))
-        if (!isImprovRunning) break
+        if (!live()) break
 
         const turnCount = groupChatManager.getHistoryLength()
         const chaosLevel = parseInt(chaosSlider.value)
@@ -508,16 +570,55 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
           }
         }
 
-        const prompt = '(Reply naturally to the last thing said)'
+        // Party (#307): a vote or a queued human changes what the next turn must be, so queued
+        // prerendered turns are stale. Drop them and stop the batch still generating before the
+        // live turn — a stale batch must never share the engine with it.
+        if (party.hasPendingTurnChange() && (coordinator.getQueueDepth() > 0 || coordinator.hasBatchInFlight())) {
+          const drained = await coordinator.invalidateAndDrain(party.isHumanQueued() ? 'human turn' : 'audience vote')
+          if (!drained) console.warn('[Improv] Stale prerender batch still running after drain timeout')
+          refreshHud()
+          if (!live()) break
+        }
+
+        let turnPrompt = CONTINUE_PROMPT
+        let humanInstruction: string | undefined
+        if (party.isHumanQueued()) {
+          const name = party.getHumanName()
+          chatLog.addMessage('System', `🎤 ${name}, you're up — say your line (or pass).`, '#ffd700')
+          const line = await party.awaitHumanLine()
+          if (!live()) break
+          if (line) {
+            chatLog.addMessage(name, line, '#ffffff')
+            turnPrompt = `${name}: "${line.replace(/"/g, "'")}"`
+            humanInstruction = compileHumanReplyInstruction(name)
+          } else {
+            chatLog.addMessage('System', '🎤 No line — the mic goes back to the cast.', '#888')
+          }
+        }
+
+        const speakerVote = party.takeSpeakerVote(rosterIds())
+        const partyTurn = party.beginTurn(rosterIds())
+        const speakerId = speakerVote ?? groupChatManager.getCurrentAgent().id
+        const partyInstruction = partyTurn
+          ? compilePartyInstruction(partyTurn.directive, nameOf, speakerId, { includeGenre: true })
+          : null
+        // Anything the audience or the human changed means this turn is generated live.
+        const steered = !!(humanInstruction || speakerVote || partyTurn)
 
         try {
-          const next = coordinator.takeTurn()
+          const next = steered ? null : coordinator.takeTurn()
           if (next) {
             console.log(`[Improv] Prerender hit (queue left ${coordinator.getQueueDepth()})`)
             await playPrerenderedTurn(next)
           } else {
-            console.log('[Improv] Queue empty — live generation')
-            await processTurn(prompt, critique)
+            console.log(steered ? '[Improv] Party-steered live turn' : '[Improv] Queue empty — live generation')
+            const hidden = mergeHiddenInstructions(
+              critique,
+              partyTurn?.directive.genre ? undefined : standingGenreInstruction(),
+              partyInstruction,
+              humanInstruction,
+            )
+            await processTurn(turnPrompt, hidden, speakerVote ?? undefined)
           }
           refreshHud()
         } catch (turnError) {
@@ -526,15 +627,18 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
             coordinator.cancel('oom')
             speechQueue.clearPrerendered()
             chatLog.addMessage('System', '⚠️ GPU ran out of memory — scene stopped. Close other GPU-heavy tabs and reload.', '#ff6b6b')
-            isImprovRunning = false
+            if (token === sceneToken) isImprovRunning = false
             break
           }
           throw turnError
+        } finally {
+          party.endTurn()
         }
       }
 
       await speechQueue.waitUntilFinished()
     } catch (error) {
+      if (token !== sceneToken) return // a stale loop's failure belongs to a scene that is over
       isImprovRunning = false
       coordinator.cancel('scene error')
       speechQueue.clearPrerendered()
@@ -552,6 +656,7 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
       chatLog.addMessage('System', msgs[cat] ?? msgs.unknown, '#ff6b6b')
     }
 
+    if (token !== sceneToken) return
     sceneTitleInput.disabled = false
     sceneDescriptionInput.disabled = false
     startImprovBtn.style.display = 'inline-block'
@@ -563,6 +668,8 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
 
   const stopImprovScene = () => {
     isImprovRunning = false
+    // Release a human mid-"your turn" so the loop can unwind; votes stay for the next scene.
+    party.endScene()
     coordinator.cancel('user stop')
     speechQueue.stop()
     speechQueue.clearPrerendered()
@@ -583,6 +690,57 @@ export function wireImprovController(deps: ImprovControllerDeps): void {
     }
   })
 
-  startImprovBtn.addEventListener('click', startImprovScene)
+  startImprovBtn.addEventListener('click', () => { void startImprovScene() })
   stopImprovBtn.addEventListener('click', stopImprovScene)
+
+  const captureLiveSession = (): JokestersEpisode | null => {
+    const director = getDirector()
+    if (director?.isSceneRunning()) return director.captureLiveSession()
+    if (!isImprovRunning) return null
+    const title = sceneTitleInput.value.trim()
+    const description = sceneDescriptionInput.value.trim()
+    const chaosLevel = parseInt(chaosSlider.value, 10)
+    const seed = seedInput.value ? parseInt(seedInput.value, 10) : undefined
+    const history = groupChatManager.getHistory()
+    const episode = buildEpisodeFromHistory({
+      history,
+      agents: groupChatManager.getAgents(),
+      modelId: groupChatManager.getLoadedModelId(),
+      sceneState: { title, description, mode: CLASSIC_IMPROV_MODE, chaosLevel, seed },
+    })
+    if (episode.turns.length === 0) return null
+    return attachLiveSession(episode, {
+      mode: CLASSIC_IMPROV_MODE,
+      title,
+      description,
+      chaosLevel,
+      ...(seed !== undefined && Number.isFinite(seed) ? { seed } : {}),
+      history: toLiveMessages(history),
+      agentIndex: groupChatManager.getAgentIndex(),
+      party: party.snapshot(),
+    })
+  }
+
+  const resumeLiveSession = async (resume: LiveSessionResume): Promise<void> => {
+    const { live } = resume
+    if (isImprovRunning) stopImprovScene()
+    if (!modeBrowser.select(live.mode)) {
+      chatLog.addMessage('System', `⚠️ Can't resume: mode "${live.mode}" is not in this build.`, '#ff6b6b')
+      return
+    }
+    sceneTitleInput.value = live.title || sceneTitleInput.value
+    sceneDescriptionInput.value = live.description || sceneDescriptionInput.value
+    chaosSlider.value = String(live.chaosLevel)
+    chaosSlider.dispatchEvent(new Event('input'))
+    if (live.seed !== undefined) seedInput.value = String(live.seed)
+    // Let a stopped scene's loop unwind (it awaits speech / the engine) before the new one resets state.
+    await new Promise((r) => setTimeout(r, 0))
+    await startImprovScene(resume)
+  }
+
+  return {
+    captureLiveSession,
+    resumeLiveSession,
+    isSceneRunning: () => isImprovRunning || !!getDirector()?.isSceneRunning(),
+  }
 }
