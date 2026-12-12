@@ -1189,5 +1189,10 @@
       "modeContext": "Musical improv performance constantly interrupted by a pedantic heckler.",
       "tone": "comedic"
     }
+  },
+  {
+    "id": "uno_secundo",
+    "title": "Uno Secundo",
+    "description": "The cast sees you (camera/photo), hears you (mic) and interviews you, then your double walks on and impersonates you."
   }
 ]

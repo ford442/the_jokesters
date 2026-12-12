@@ -57,6 +57,9 @@ src/
   party/                    Party mode (#307): local votes (partyVotes), PartySession (turn-boundary directive + human slot), live-session snapshot (sceneState.live)
   app/partyPanel.ts         Party panel UI: vote buttons, "my turn", save/resume live session
   script/                   Script Player boot path (`?mode=script`, `?script=<url>`): zod packet → episode → replayEpisode, no LLM
+  viewer/                   The show's eyes/ears: ViewerSenses (webcam snap / upload / speech recognition / voice sample), ViewerHub (`callbacks.viewer`), Uno Secundo profile (zod, local IndexedDB only, reserved `neural` brain-tensor slot)
+  app/viewerUi.ts           Viewer bar under the chat log: 📷 / 🖼 / 🎤 / 🎙 voice sample / profile meter / Forget me; mic finals send like typed chat
+  Director/modes/UnoSecundoMode.ts  `uno_secundo`: cast interviews + looks at the viewer, then the viewer's double joins as a sixth speaker
   cast/defaultCast.ts       The one roster: 5 shipped agents, default-on trio, persona suffix
   ui/dashboard/             Cloud dashboard modal: auth / history / deltas / sync / analytics (DOM via h(), no innerHTML)
 ```

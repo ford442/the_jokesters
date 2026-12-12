@@ -1446,5 +1446,9 @@
   {
     "id": "escape_room_backrooms_phase_2",
     "handler": "runEscapeRoomBackroomsPhase2Loop"
+  },
+  {
+    "id": "uno_secundo",
+    "handler": "runUnoSecundoLoop"
   }
 ]

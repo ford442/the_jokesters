@@ -43,6 +43,11 @@ function cacheKey(text: string, agentId: string, options: SynthesisOptions): str
 export class SpeechQueue {
     private queue: QueuedPcm[] = [];
     private isPlaying = false;
+
+    /** True while a line is playing or queued (viewer mic ignores the cast's own voice then). */
+    public isBusy(): boolean {
+        return this.isPlaying || this.queue.length > 0;
+    }
     private audioContext: AudioContext;
     private currentSource: AudioBufferSourceNode | null = null;
     /** Gain inserted between TTS sources and the external destination (for SFX ducking). */

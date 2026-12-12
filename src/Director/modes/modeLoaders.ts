@@ -356,6 +356,7 @@ export const MODE_LOADER_BY_ID: Record<string, () => Promise<ModeLoop>> = {
   'undercover_boss': async () => (await import('./DreamModes_Tech.part2')).runUndercoverBossLoop,
   'undercover_boss_ai': async () => (await import('./DreamModes_Tech.part2')).runUndercoverBossLoop,
   'universal_zoning_board': async () => (await import('./DreamModes_Bureaucratic')).runUniversalZoningBoardLoop,
+  'uno_secundo': async () => (await import('./UnoSecundoMode')).runUnoSecundoLoop,
   'virtual_assistant_strike': async () => (await import('./DreamModes_Tech.part1')).runVirtualAssistantStrikeLoop,
   'virtual_pet_intervention': async () => (await import('./DreamModes_Tech.part2')).runVirtualPetInterventionLoop,
   'vision': async () => (await import('./MediaMode')).runVisionLoop,
