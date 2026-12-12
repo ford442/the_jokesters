@@ -122,7 +122,7 @@ function inferCategory(id) {
     'intervention', 'customer_service_hell', 'browser_history_interrogation',
     'dating_profile_review', 'armchair_detectives', 'reverse_turing_test', 'reverse_turing',
     'rpg_vendor', 'galactic_translators', 'interdimensional_customs', 'interrogation',
-    'code_review', 'therapy', 'ai_therapy', 'superhero_therapy', 'dating_app_algorithm_rebellion',
+    'code_review', 'uno_secundo', 'therapy', 'ai_therapy', 'superhero_therapy', 'dating_app_algorithm_rebellion',
   ]);
   const reporter = new Set(['reporter', 'newsroom', 'meltdown']);
   const media = new Set(['reaction', 'vision', 'watcher']);
