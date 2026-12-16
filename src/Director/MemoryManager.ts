@@ -18,6 +18,7 @@ import { MemorySyncQueue } from './memorySyncQueue';
 import { MemoryEpisodeStore } from './memoryEpisodeStore';
 import { MemorySummaryCache } from './memorySummaryCache';
 import type { CloudCredentialsSource } from './memoryCredentials';
+import type { PersonalityBackend } from '../personality/personalityRecordStore';
 
 /**
  * Facade over the split-out memory subsystems (kept as one class since the
@@ -266,6 +267,26 @@ export class MemoryManager {
             }
         }
         return localProfile;
+    }
+
+    /**
+     * Storage for personality records (src/personality/): this profile's localStorage plus the HF
+     * sync queue. Type-only on purpose — the zod-validated `PersonalityRecordStore` wraps it in
+     * the lazily loaded chunks that need it, so the boot path never pulls in zod.
+     */
+    public personalityBackend(): PersonalityBackend {
+        return {
+            save: (key, data) => this.save(key, data),
+            load: <T>(key: string) => this.load<T>(key),
+            remove: (key) => this.remove(key),
+            enqueueCloud: async (filename, content) => {
+                if (this.hfToken && this.hfRepoId) await this.syncQueue.enqueue({ filename, content }, true);
+            },
+            loadCloud: async (filename) => {
+                if (!this.hfToken || !this.hfRepoId) return null;
+                return this.hfStorage.loadFile(this.hfToken, this.hfRepoId, filename);
+            },
+        };
     }
 
     public getCloudSummary(): StoredEpisode | null {

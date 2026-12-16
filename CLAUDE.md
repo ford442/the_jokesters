@@ -58,6 +58,7 @@ src/
   app/partyPanel.ts         Party panel UI: vote buttons, "my turn", save/resume live session
   script/                   Script Player boot path (`?mode=script`, `?script=<url>`): zod packet → episode → replayEpisode, no LLM
   cast/defaultCast.ts       The one roster: 5 shipped agents, default-on trio, persona suffix
+  personality/              Personality records: style features → brain_viz profile + 32³ seed (docs/PERSONALITY_RECORDS.md); user impersonation mode
   ui/dashboard/             Cloud dashboard modal: auth / history / deltas / sync / analytics (DOM via h(), no innerHTML)
 ```
 
