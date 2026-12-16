@@ -123,6 +123,7 @@ function inferCategory(id) {
     'dating_profile_review', 'armchair_detectives', 'reverse_turing_test', 'reverse_turing',
     'rpg_vendor', 'galactic_translators', 'interdimensional_customs', 'interrogation',
     'code_review', 'therapy', 'ai_therapy', 'superhero_therapy', 'dating_app_algorithm_rebellion',
+    'user_impersonation',
   ]);
   const reporter = new Set(['reporter', 'newsroom', 'meltdown']);
   const media = new Set(['reaction', 'vision', 'watcher']);

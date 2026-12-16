@@ -1,0 +1,476 @@
+{
+  "$id": "https://github.com/ford442/the_jokesters/blob/main/docs/schemas/personality-record.v1.schema.json",
+  "title": "Personality record v1",
+  "description": "Shared personality / style / brain-tensor descriptor (the_jokesters, brain_viz, weeks_on_fire). See docs/PERSONALITY_RECORDS.md.",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "format": {
+      "type": "string",
+      "const": "personality-record"
+    },
+    "version": {
+      "type": "number",
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "user",
+        "agent",
+        "character"
+      ]
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "app": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "ref": {
+          "type": "string",
+          "maxLength": 120
+        }
+      },
+      "required": [
+        "app"
+      ],
+      "additionalProperties": false
+    },
+    "createdAt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "updatedAt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "persona": {
+      "type": "string",
+      "maxLength": 600
+    },
+    "style": {
+      "type": "object",
+      "properties": {
+        "sampleCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "wordCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "sentenceCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "avgSentenceWords": {
+          "type": "number",
+          "minimum": 0
+        },
+        "sentenceWordsStdev": {
+          "type": "number",
+          "minimum": 0
+        },
+        "avgWordLength": {
+          "type": "number",
+          "minimum": 0
+        },
+        "typeTokenRatio": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "questionRate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "exclamationRate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "ellipsisRate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "lowercaseRate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "emojiRate": {
+          "type": "number",
+          "minimum": 0
+        },
+        "shoutRate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "contractionRate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "fillerRate": {
+          "type": "number",
+          "minimum": 0
+        },
+        "digitRate": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "fillers": {
+          "maxItems": 16,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "text",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "catchphrases": {
+          "maxItems": 16,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "text",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "signatureWords": {
+          "maxItems": 16,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "text",
+              "count"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "sampleCount",
+        "wordCount",
+        "sentenceCount",
+        "avgSentenceWords",
+        "sentenceWordsStdev",
+        "avgWordLength",
+        "typeTokenRatio",
+        "questionRate",
+        "exclamationRate",
+        "ellipsisRate",
+        "lowercaseRate",
+        "emojiRate",
+        "shoutRate",
+        "contractionRate",
+        "fillerRate",
+        "digitRate",
+        "fillers",
+        "catchphrases",
+        "signatureWords"
+      ],
+      "additionalProperties": false
+    },
+    "embedding": {
+      "minItems": 13,
+      "maxItems": 13,
+      "type": "array",
+      "items": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1
+      }
+    },
+    "brain": {
+      "type": "object",
+      "properties": {
+        "regions": {
+          "type": "object",
+          "properties": {
+            "frontal": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "occipital": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "temporal": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "parietal": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "required": [
+            "frontal",
+            "occipital",
+            "temporal",
+            "parietal"
+          ],
+          "additionalProperties": false
+        },
+        "neuromodulators": {
+          "type": "object",
+          "properties": {
+            "dopamine": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "serotonin": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "acetylcholine": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "gaba": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "required": [
+            "dopamine",
+            "serotonin",
+            "acetylcholine",
+            "gaba"
+          ],
+          "additionalProperties": false
+        },
+        "profile": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "color": {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$"
+            },
+            "diffusionRate": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 0.5
+            },
+            "decayRate": {
+              "type": "number",
+              "minimum": 0.8,
+              "maximum": 1
+            },
+            "pulseSaturation": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 3
+            },
+            "trailLength": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 5
+            },
+            "retentionBias": {
+              "type": "object",
+              "properties": {
+                "frontal": {
+                  "type": "number",
+                  "minimum": -1,
+                  "maximum": 2
+                },
+                "occipital": {
+                  "type": "number",
+                  "minimum": -1,
+                  "maximum": 2
+                },
+                "temporal": {
+                  "type": "number",
+                  "minimum": -1,
+                  "maximum": 2
+                },
+                "parietal": {
+                  "type": "number",
+                  "minimum": -1,
+                  "maximum": 2
+                }
+              },
+              "required": [
+                "frontal",
+                "occipital",
+                "temporal",
+                "parietal"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "name",
+            "color",
+            "diffusionRate",
+            "decayRate",
+            "pulseSaturation",
+            "trailLength",
+            "retentionBias"
+          ],
+          "additionalProperties": false
+        },
+        "tensor": {
+          "type": "object",
+          "properties": {
+            "dim": {
+              "type": "number",
+              "const": 32
+            },
+            "seed": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "index": {
+              "type": "string",
+              "const": "z*dim*dim+y*dim+x"
+            },
+            "volume": {
+              "type": "object",
+              "properties": {
+                "encoding": {
+                  "type": "string",
+                  "const": "u8-base64"
+                },
+                "data": {
+                  "type": "string",
+                  "maxLength": 43695,
+                  "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+                }
+              },
+              "required": [
+                "encoding",
+                "data"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "dim",
+            "seed",
+            "index"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "regions",
+        "neuromodulators",
+        "profile",
+        "tensor"
+      ],
+      "additionalProperties": false
+    },
+    "sampling": {
+      "type": "object",
+      "properties": {
+        "temperature": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1.5
+        },
+        "top_p": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 1
+        }
+      },
+      "required": [
+        "temperature",
+        "top_p"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "format",
+    "version",
+    "id",
+    "kind",
+    "name",
+    "createdAt",
+    "updatedAt",
+    "style",
+    "embedding",
+    "brain"
+  ],
+  "additionalProperties": false
+}

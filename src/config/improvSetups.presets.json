@@ -1189,5 +1189,10 @@
       "modeContext": "Musical improv performance constantly interrupted by a pedantic heckler.",
       "tone": "comedic"
     }
+  },
+  {
+    "id": "user_impersonation",
+    "title": "🪞 User Impersonation",
+    "description": "Talk to the cast while it learns your mannerisms; the Comedian answers as you, the Philosopher judges the impression, and the Scientist reads out your personality brain scan. Your style is saved as a personality record."
   }
 ]

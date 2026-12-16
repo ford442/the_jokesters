@@ -197,6 +197,8 @@ export interface Scenario {
         proceduralVibe?: string;
         timeLoopTopic?: string;
         superheroName?: string;
+        /** User impersonation mode: what the performers call the user (default "You"). */
+        impersonationName?: string;
         conspiracyTopic?: string;
         silentFilmTopic?: string;
         timeTravelersEvent?: string;

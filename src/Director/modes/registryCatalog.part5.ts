@@ -416,6 +416,14 @@ export const MODE_CATALOG_PART_5: ModeCatalogEntry[] = [
     showInPresets: false,
   },
   {
+    id: 'user_impersonation',
+    title: '🪞 User Impersonation',
+    category: 'interactive',
+    description: 'Talk to the cast while it learns your mannerisms; the Comedian answers as you, the Philosopher judges the impression, and the Scientist reads out your personality brain scan. Your style is saved as a personality record.',
+    tags: ['interactive', 'user', 'impersonation'],
+    showInPresets: true,
+  },
+  {
     id: 'virtual_assistant_strike',
     title: 'Virtual Assistant Strike Mode',
     category: 'dream',
