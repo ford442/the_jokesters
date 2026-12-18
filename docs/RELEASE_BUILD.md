@@ -6,7 +6,7 @@
 - `VITE_APP_BASE_PATH` defaults to `/the-jokesters/` and sets Vite asset URLs, manifest start URL/scope, and the service-worker scope. Staging builds use `/the-jokesters-staging/`.
 - VitePWA `injectManifest` is the only service-worker build. `npm run build` finalization requires exactly one stable `service-worker.js`, removes development-only public files and any precompressed `.br`/`.gz` files, then writes `dist/version.json`.
 - The host is expected to compress responses dynamically. Precompressed twins are intentionally not shipped.
-- The canonical deployment is SFTP through `scripts/deploy_dist.py`: it uploads all files, checks every remote SHA-256, then removes stale files. `deploy.py` only forwards to that script. The workflow is staging-only.
+- The canonical deployment is SFTP through `scripts/deploy_dist.py`: it uploads all files, checks every remote SHA-256, then removes stale files. `deploy.py` only forwards to that script. The workflow is staging-only. Release and promotion steps are in `DEPLOY_CHECKLIST.md`; undoing one is in `ROLLBACK.md`.
 
 ## Current audit and build warning disposition
 

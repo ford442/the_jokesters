@@ -807,16 +807,9 @@ Runtime errors are surfaced directly in the page via error handlers in `index.ht
 ## Deployment
 
 ### Production Deployment
-1. Build the project:
-   ```bash
-   npm run build
-   ```
-
-2. Deploy via SFTP (env credentials only — prefer `DEPLOY_KEY`):
-   ```bash
-   npm run deploy:dry    # preview
-   npm run deploy        # or: python scripts/deploy_dist.py --verify
-   ```
+`npm run deploy` builds for and uploads to **staging**. Production receives the release artifact,
+unchanged, through `scripts/deploy_dist.py`. Follow `docs/DEPLOY_CHECKLIST.md`, and back up the live
+folder first as described in `docs/ROLLBACK.md`.
 
 ### External Dependencies (Runtime)
 The application requires these external resources at runtime (canonical host `storage.1ink.us`, overridable):
