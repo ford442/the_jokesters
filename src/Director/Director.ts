@@ -71,7 +71,7 @@ export interface DirectorCallbacks {
     onSpeak: (sentence: string, agentId: string, options: { steps?: number; seed?: number; speed?: number }) => Promise<void>;
     onTurnStart: (agentId: string) => Promise<void>;
     onTurnEnd: () => Promise<void>;
-    onError: (error: any) => void;
+    onError: (error: unknown) => void;
     onSceneStop: () => void;
     /** A scene is starting (title card for recorded clips, etc.). */
     onSceneStart?: (info: { title: string; type: string }) => void;
