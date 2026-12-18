@@ -1,8 +1,9 @@
 # Rollback
 
-**Status:** the client behaviour below was rehearsed **locally** on 2026-12-18 (headless Chromium, a
-static server with the live host's cache headers). The SFTP steps have **not** been rehearsed
-against a server. #455 requires a staging rehearsal with timings before the first promotion.
+**Status:** rehearsed **locally** on 2026-12-18: the client behaviour in headless Chromium against a
+static server with the live host's cache headers, and the backup and restore commands against a
+throwaway SFTP server on the same machine. Neither has been run against a real host. #455 requires a
+staging rehearsal with timings before the first promotion.
 
 ## When to roll back
 
@@ -39,21 +40,30 @@ Record the backup path in the release report.
 
 ## Roll back
 
-Needs Python with `paramiko`. Restore from the backup folder, or from a previous release's
-`dist` archive (check its SHA-256, then extract it into an empty folder).
+Needs Python with `paramiko`, and the `DEPLOY_*` variables from above. In a new shell, set them and
+`PROD_DIR` again. Set `SOURCE` to what you are restoring: the backup folder, or a folder holding a
+previous release's extracted `dist` archive (check its SHA-256 first).
 
 ```bash
+export SOURCE=...     # e.g. the backup path recorded in the release report
+export PROD_DIR=...   # the production folder on the host
+unset DEPLOY_CLEAN CLEAN_BEFORE_UPLOAD    # clean mode deletes the live folder BEFORE uploading
+
 export RESTORE=$(mktemp -d)/dist
-cp -a "$BACKUP" "$RESTORE"
+cp -a "${SOURCE:?}" "$RESTORE"
 
 # Required: change the service worker's bytes so open clients update (see below).
 printf '\n// rollback %s\n' "$(date -u +%FT%TZ)" >> "$RESTORE/service-worker.js"
 
-DEPLOY_DIST="$RESTORE" DEPLOY_REMOTE_DIR="$PROD_DIR" python3 scripts/deploy_dist.py --dry-run
-DEPLOY_DIST="$RESTORE" DEPLOY_REMOTE_DIR="$PROD_DIR" python3 scripts/deploy_dist.py
+DEPLOY_DIST="$RESTORE" DEPLOY_REMOTE_DIR="${PROD_DIR:?}" python3 scripts/deploy_dist.py --dry-run
 ```
 
-Read the dry-run output first: the script **deletes every remote file that is not in `$RESTORE`**.
+Read the dry-run output: the script **deletes every remote file that is not in `$RESTORE`**. Only
+then run the restore:
+
+```bash
+DEPLOY_DIST="$RESTORE" DEPLOY_REMOTE_DIR="${PROD_DIR:?}" python3 scripts/deploy_dist.py
+```
 
 Do not use `npm run deploy` here: it rebuilds, and it targets the staging path.
 

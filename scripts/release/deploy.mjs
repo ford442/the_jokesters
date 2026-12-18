@@ -11,6 +11,14 @@ if (args.some((arg) => !allowedArgs.has(arg))) {
   process.exit(2)
 }
 
+// These npm commands build for staging, so they must never write anywhere else. Production gets a
+// release artifact through deploy_dist.py (docs/DEPLOY_CHECKLIST.md).
+const remoteDir = process.env.DEPLOY_REMOTE_DIR?.trim() || process.env.JOKESTERS_SFTP_REMOTE_DIR?.trim()
+if (remoteDir && !remoteDir.includes('staging')) {
+  console.error(`Refusing to deploy: ${remoteDir} is not a staging folder.`)
+  process.exit(2)
+}
+
 const env = {
   ...process.env,
   VITE_APP_BASE_PATH: process.env.VITE_APP_BASE_PATH || '/the-jokesters-staging/',

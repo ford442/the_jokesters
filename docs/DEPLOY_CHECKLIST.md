@@ -19,6 +19,7 @@ Environment only; never commit them. Key auth is preferred.
 
 ```bash
 export DEPLOY_HOST=1ink.us DEPLOY_USER=... DEPLOY_KEY=~/.ssh/id_ed25519
+unset DEPLOY_CLEAN CLEAN_BEFORE_UPLOAD    # clean mode deletes the remote folder BEFORE uploading
 pip install paramiko
 ```
 
@@ -29,7 +30,8 @@ npm run deploy:dry    # build for /the-jokesters-staging/, list remote actions
 npm run deploy        # build, upload, verify, prune
 ```
 
-`DEPLOY_REMOTE_DIR` defaults to `/var/www/the-jokesters-staging`.
+`DEPLOY_REMOTE_DIR` defaults to `/var/www/the-jokesters-staging`. The npm commands refuse a folder
+whose path does not contain `staging`.
 
 ## Release candidate: build once
 
@@ -38,25 +40,32 @@ From a clean clone of the tag (Node from `.nvmrc`):
 ```bash
 git clone --branch v1.0.0-rc.1 https://github.com/ford442/the_jokesters.git rc && cd rc
 npm ci && npm run verify:wllama && npm run typecheck && npm run lint:ci && npm run registry:check \
-  && npm run test:coverage:ci && npm run build && npm run budget:check
+  && npm run test:coverage:ci && VITE_APP_BASE_PATH=/the-jokesters/ npm run build \
+  && npm run budget:check
 cat dist/version.json    # sha = the tagged commit, dirty = false
 tar -C dist -czf ../jokesters-v1.0.0-rc.1-dist.tar.gz .
-cd .. && sha256sum jokesters-v1.0.0-rc.1-dist.tar.gz
+sha256sum ../jokesters-v1.0.0-rc.1-dist.tar.gz
 ```
 
 Attach the archive and checksum to the GitHub pre-release. Every later step uses this archive.
 
 ## Promote (no rebuild)
 
+Run from the `rc` clone. For production, back up the live folder first.
+
 ```bash
-sha256sum jokesters-v1.0.0-rc.1-dist.tar.gz    # must match the release
-mkdir artifact && tar -C artifact -xzf jokesters-v1.0.0-rc.1-dist.tar.gz
+sha256sum ../jokesters-v1.0.0-rc.1-dist.tar.gz    # must match the release
+export ARTIFACT=$(mktemp -d)
+tar -C "$ARTIFACT" -xzf ../jokesters-v1.0.0-rc.1-dist.tar.gz
 export TARGET_DIR=...    # folder on the host
-DEPLOY_DIST=artifact DEPLOY_REMOTE_DIR="$TARGET_DIR" python3 scripts/deploy_dist.py --dry-run
-DEPLOY_DIST=artifact DEPLOY_REMOTE_DIR="$TARGET_DIR" python3 scripts/deploy_dist.py
+DEPLOY_DIST="$ARTIFACT" DEPLOY_REMOTE_DIR="${TARGET_DIR:?}" python3 scripts/deploy_dist.py --dry-run
 ```
 
-For production, back up the live folder first and read the dry-run's delete list.
+Read the delete list. Only then upload:
+
+```bash
+DEPLOY_DIST="$ARTIFACT" DEPLOY_REMOTE_DIR="${TARGET_DIR:?}" python3 scripts/deploy_dist.py
+```
 
 ## Verify the deployed URL
 
