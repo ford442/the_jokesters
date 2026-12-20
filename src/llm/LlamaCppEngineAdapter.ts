@@ -50,6 +50,10 @@ export class LlamaCppEngineAdapter implements LLMEngine {
   private imageInput = false
   protected initialized = false
 
+  supportsImageInput(): boolean {
+    return this.imageInput
+  }
+
   async initialize(
     modelConfig: UnifiedModelConfig,
     onProgress?: (report: InitProgressReport) => void

@@ -104,6 +104,8 @@ export interface DirectorCallbacks {
         getTime: () => number;
         show: (visible: boolean) => void;
     };
+    /** The viewer's senses (webcam / upload / mic) and Uno Secundo profile. Absent in tests and script playback. */
+    viewer?: import('../viewer/ViewerHub').ViewerHub;
     musicControls?: {
         startBeat: (bpm: number) => void;
         stopBeat: () => void;

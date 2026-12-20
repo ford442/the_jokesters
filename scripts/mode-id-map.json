@@ -1448,6 +1448,10 @@
     "handler": "runEscapeRoomBackroomsPhase2Loop"
   },
   {
+    "id": "uno_secundo",
+    "handler": "runUnoSecundoLoop"
+  },
+  {
     "id": "user_impersonation",
     "handler": "runUserImpersonationLoop"
   }

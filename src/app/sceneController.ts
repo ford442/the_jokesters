@@ -18,6 +18,8 @@ import { AudienceFeedbackDriver } from '../comedy/audienceFeedback'
 import { PartySession } from '../party/PartySession'
 import { describeDirective } from '../party/partyVotes'
 import { wirePartyPanel } from './partyPanel'
+import { ViewerHub } from '../viewer/ViewerHub'
+import { wireViewerUi } from './viewerUi'
 
 export interface SceneControllerDeps {
   agents: Agent[]
@@ -103,7 +105,12 @@ export function wireSceneController(deps: SceneControllerDeps): void {
 
   const getDirector = () => directorRef
 
+  // The show's eyes and ears (camera / upload / mic) + the viewer's Uno Secundo profile.
+  const viewer = new ViewerHub()
+  scope.add(() => viewer.dispose())
+
   directorRef = createDirectorBridge({
+    viewer,
     services,
     groupChatManager,
     memoryManager,
@@ -137,6 +144,16 @@ export function wireSceneController(deps: SceneControllerDeps): void {
     ttsStepsSlider: dom.ttsStepsSlider,
     seedInput: dom.seedInput,
     getDirector,
+  })
+
+  wireViewerUi({
+    viewer,
+    scope,
+    userInput: dom.userInput,
+    sendBtn: dom.sendBtn,
+    getDirector,
+    isCastSpeaking: () => speechQueue.isBusy(),
+    onStatus: (text, color) => chatLog.addMessage('System', text, color ?? '#888'),
   })
 
   const chatModeBtn = document.getElementById('chat-mode-btn')!

@@ -722,6 +722,11 @@ export class GroupChatManager {
    * Seat (or clear, with null) a temporary guest who speaks through `chatForAgent(guest.id)`.
    * The guest is never part of `getAgents()` or the rotation, so nothing persists after exit.
    */
+  /** True when the loaded engine can see images (e.g. Kimi-VL with its vision projector). */
+  supportsImageInput(): boolean {
+    return this.session.getEngine()?.supportsImageInput?.() ?? false
+  }
+
   setGuestAgent(agent: Agent | null): void {
     this.conversation.setGuest(agent)
   }

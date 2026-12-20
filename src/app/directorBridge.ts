@@ -27,6 +27,8 @@ export interface DirectorBridgeDeps {
   onSceneStop?: () => void
   /** Shared, rate-limited audience reaction driver (one limiter for jokes and party votes). */
   audienceFeedback?: AudienceFeedbackDriver
+  /** Viewer senses + Uno Secundo profile (camera / upload / mic). */
+  viewer?: import('../viewer/ViewerHub').ViewerHub
 }
 
 /** Create Director with app audio/visual callbacks (lazy mode loads happen in playScenario). */
@@ -100,6 +102,7 @@ export function createDirectorBridge(deps: DirectorBridgeDeps): Director {
     onAudienceReaction: (event) => {
       audienceFeedback.handleEvent(event)
     },
+    viewer: deps.viewer,
   }
 
   return new Director(deps.groupChatManager, callbacks, deps.memoryManager ?? undefined)

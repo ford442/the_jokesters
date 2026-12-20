@@ -246,6 +246,9 @@ export interface LLMEngine {
    */
   isInitialized(): boolean
 
+  /** True when user turns may carry `image_url` parts the model can actually see (vision projector loaded). */
+  supportsImageInput?(): boolean
+
   /**
    * Count tokens in text using the engine tokenizer when available.
    * Returns null when the engine cannot tokenize synchronously.
