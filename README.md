@@ -65,20 +65,21 @@ Mirror hostname `storage.noahcohn.com` may appear in ops scripts / SW failover â
 
 ## Deployment
 
+One path: `scripts/deploy_dist.py` (SFTP, credentials from the environment only).
+
 ```bash
 export DEPLOY_USER=...
 export DEPLOY_KEY=~/.ssh/id_ed25519
-npm run deploy:dry    # preview remote actions
-npm run deploy        # build + SFTP upload
+npm run deploy:dry    # build for staging, list remote actions
+npm run deploy        # build for staging, upload, verify, prune stale files
 ```
 
-- **Never commit SFTP passwords or keys** (script rejects `CHANGEME` placeholders).
-- Key auth preferred; password fallback optional. Deploy defaults to the staging document root; Actions **Deploy dist** is staging-only.
-- Static hosting: the build base defaults to `/the-jokesters/`; override with `VITE_APP_BASE_PATH` for a different app subpath. Ship `dist/` plus runtime model CDN access.
-- `npm run deploy` builds for `/the-jokesters-staging/`; set `VITE_APP_BASE_PATH` to a matching path if overriding the staging document root.
-- `npm run build` writes `dist/version.json`, filters development files, and rejects stale `.br`/`.gz` twins.
-- Checklist: [docs/DEPLOY_CHECKLIST.md](./docs/DEPLOY_CHECKLIST.md)
-- Scripts inventory: [scripts/README.md](./scripts/README.md)
+- `npm run deploy` builds for `/the-jokesters-staging/`. Production receives a release artifact uploaded with `deploy_dist.py`, not a fresh build.
+- The base path is compiled in (`VITE_APP_BASE_PATH`, default `/the-jokesters/`).
+- `npm run build` writes `dist/version.json` (commit SHA and `dirty` flag).
+- Release and promotion steps: [docs/DEPLOY_CHECKLIST.md](./docs/DEPLOY_CHECKLIST.md)
+- Undoing a release: [docs/ROLLBACK.md](./docs/ROLLBACK.md)
+- Changes: [CHANGELOG.md](./CHANGELOG.md)
 
 ## Roadmap
 
@@ -87,4 +88,4 @@ Product plans live in [docs/ROADMAP.md](./docs/ROADMAP.md) and [docs/plan.md](./
 
 ## License
 
-MIT
+[MIT](./LICENSE)

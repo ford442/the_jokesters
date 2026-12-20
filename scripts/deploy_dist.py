@@ -111,12 +111,11 @@ def load_pkey(key_path: str, password: str | None):
     if not os.path.isfile(path):
         die(f"DEPLOY_KEY not found: {path}")
     last_err: Exception | None = None
-    for key_cls in (
-        paramiko.Ed25519Key,
-        paramiko.RSAKey,
-        paramiko.ECDSAKey,
-        paramiko.DSSKey,
-    ):
+    # Looked up by name: Paramiko 4 removed DSSKey.
+    for name in ("Ed25519Key", "RSAKey", "ECDSAKey", "DSSKey"):
+        key_cls = getattr(paramiko, name, None)
+        if key_cls is None:
+            continue
         try:
             return key_cls.from_private_key_file(path, password=password)
         except Exception as e:  # noqa: BLE001 — try next key type
