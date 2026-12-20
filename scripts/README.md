@@ -22,7 +22,7 @@ Utility scripts for model hosting, WebLLM builds, and deployment.
 | `deploy_dist.py` | **Deploy `dist/` over SFTP — credentials via env only** |
 | `../deploy.py` (repo root) | Deprecated compatibility wrapper for `deploy_dist.py`; no separate upload path |
 | `release/capture.mjs` | Capture staging response checks, browser diagnostics, and four viewport screenshots |
-| `smoke_test.py` | Playwright-oriented smoke test |
+| `smoke.mjs` | Production-mode browser checks (`npm run smoke`), local build or `--url` |
 
 ### Native / C++ policy
 
@@ -54,7 +54,7 @@ Canonical constant: `src/utils/vpsStorageUrl.ts` → `VPS_STORAGE_ORIGIN` / `VPS
 
 ## Environment — deploy
 
-Use the direct SFTP path (`scripts/deploy_dist.py`) for staging. The root `deploy.py` is only a
+Use the direct SFTP path (`scripts/deploy_dist.py`) for every deploy; see `docs/DEPLOY_CHECKLIST.md` and `docs/ROLLBACK.md`. The root `deploy.py` is only a
 deprecated wrapper to this command; the old Contabo zip uploader is unsupported.
 
 `scripts/deploy_dist.py` uploads `dist/` via Paramiko SFTP. **No secrets in the repo.**

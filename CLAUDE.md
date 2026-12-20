@@ -61,6 +61,7 @@ src/
   app/viewerUi.ts           Viewer bar under the chat log: 📷 / 🖼 / 🎤 / 🎙 voice sample / profile meter / Forget me; mic finals send like typed chat
   Director/modes/UnoSecundoMode.ts  `uno_secundo`: cast interviews + looks at the viewer, then the viewer's double joins as a sixth speaker
   cast/defaultCast.ts       The one roster: 5 shipped agents, default-on trio, persona suffix
+  personality/              Personality records: style features → brain_viz profile + 32³ seed (docs/PERSONALITY_RECORDS.md); user impersonation mode
   ui/dashboard/             Cloud dashboard modal: auth / history / deltas / sync / analytics (DOM via h(), no innerHTML)
 ```
 
