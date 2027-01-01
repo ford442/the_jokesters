@@ -421,8 +421,9 @@ export const MODE_CATALOG_PART_5: ModeCatalogEntry[] = [
     category: 'interactive',
     description: 'The cast sees you (camera/photo), hears you (mic) and interviews you, then your double walks on and impersonates you.',
     tags: ['interactive', 'uno', 'secundo'],
+    showInPresets: true,
   },
-  {  
+  {
     id: 'user_impersonation',
     title: '🪞 User Impersonation',
     category: 'interactive',
