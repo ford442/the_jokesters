@@ -28,12 +28,16 @@ import { PHOTO_LINE_PREFIX } from '../../viewer/ViewerSenses';
  *
  * Unlike `vision` (riffs on any picture) or `interview`/`therapy` (the cast plays roles at you),
  * the payoff here is hearing yourself impersonated — and the profile persists between visits
- * (local IndexedDB only; "Forget me" in the viewer bar wipes it).
+ * (local IndexedDB only; "Forget me" in the viewer bar wipes it). When a snapshot clearly shows
+ * someone other than the saved viewer, the cast asks before reusing that profile; a different
+ * person plays as a guest whose profile is never saved.
  */
 
 const HOST = 'comedian';
 const USER_COLOR = '#ffffff';
 const BANNER_COLOR = '#c56cf0';
+/** The first face check downloads ~10 MB of models; past this the show goes on without it. */
+const FACE_CHECK_TIMEOUT_MS = 20_000;
 
 export interface InterviewQuestion {
     agent: 'comedian' | 'philosopher' | 'scientist';
@@ -70,6 +74,16 @@ export function parseRating(input: string): Rating {
     return null;
 }
 
+/** Answer to "is that still you?": true = same person, false = someone else, null = unclear. */
+export function parseSamePerson(input: string, name: string): boolean | null {
+    const t = input.trim().toLowerCase().replace(/’/g, "'");
+    // Denials win ("no, it's me, Bob"); a changed look does not count as one ("new haircut, still me").
+    if (/^(no|nope|nah)\b|\b(not|isn'?t|someone (new|else))\b/.test(t)) return false;
+    if (/\b(y|yes|yeah|yep|yup|sure|same|still me|it'?s me|that'?s me|of course)\b/.test(t)) return true;
+    if (/\b(new|different|guest)\b/.test(t)) return false;
+    return name && t.includes(name.toLowerCase()) ? true : null;
+}
+
 /** How many interview questions to ask: full set for a new viewer, a catch-up for a returning one. */
 export function interviewLength(p: UnoSecundoProfile): number {
     const c = profileCompleteness(p);
@@ -78,11 +92,12 @@ export function interviewLength(p: UnoSecundoProfile): number {
     return INTERVIEW_QUESTIONS.length;
 }
 
-export function buildDoubleAgent(p: UnoSecundoProfile): Agent {
+/** `topic`: what the double is about to respond to, so its persona quotes the lines that fit. */
+export function buildDoubleAgent(p: UnoSecundoProfile, topic = ''): Agent {
     return {
         id: UNO_SECUNDO_AGENT_ID,
         name: doubleName(p),
-        systemPrompt: `${buildDoublePersona(p)}\nEnd your response with "###".`,
+        systemPrompt: `${buildDoublePersona(p, topic)}\nEnd your response with "###".`,
         temperature: 0.95,
         top_p: 0.95,
         color: BANNER_COLOR,
@@ -148,22 +163,74 @@ async function synthesizePersonality(ctx: ModeContext, viewer: ViewerHub): Promi
     }
 }
 
-async function castingCall(ctx: ModeContext, viewer: ViewerHub): Promise<void> {
-    let p = viewer.getProfile();
+/** Who sits in the viewer's seat this run; `giveBack` ends a guest's stay (no-op without one). */
+interface Seat { giveBack: () => void }
 
+/** `check`, or false once it takes too long or the scene stops. */
+async function withinPatience(ctx: ModeContext, check: Promise<boolean>): Promise<boolean> {
+    let giveUp = () => {};
+    const impatient = new Promise<boolean>((resolve) => { giveUp = () => resolve(false); });
+    const timer = setTimeout(giveUp, FACE_CHECK_TIMEOUT_MS);
+    ctx.signal?.addEventListener('abort', giveUp, { once: true });
+    try {
+        return await Promise.race([check, impatient]);
+    } finally {
+        clearTimeout(timer);
+        ctx.signal?.removeEventListener('abort', giveUp);
+    }
+}
+
+/**
+ * Before reusing a saved profile, make sure the photo shows the person it belongs to. If it
+ * clearly does not, ask; anyone who does not say it is still them sits in as an unsaved guest.
+ * Returns true when a guest took the seat.
+ */
+async function checkWhoIsWatching(ctx: ModeContext, viewer: ViewerHub, seat: Seat, dataUrl: string): Promise<boolean> {
+    const { name, photos, neural } = viewer.getProfile();
+    if (!photos.length && !neural.tensors.length) return false;
+    if (!(await withinPatience(ctx, viewer.looksLikeSomeoneElse(dataUrl))) || !ctx.isRunning()) return false;
+
+    const known = name || 'the last audience member';
+    ctx.callbacks.onMessage('Director', `🪞 This does not look like ${known}. Still you? Type "yes" to keep the saved double, or "no" to play as a guest (the saved double stays untouched).`, BANNER_COLOR);
+    await say(ctx, HOST, `(The person in the photo does not look like ${known}, whose impression the cast has saved. Ask them, playfully and with no comments on their looks: is it still ${known}, or someone new?)`);
+    let same: boolean | null = null;
+    for (let tries = 0; same === null && tries < 2; tries++) {
+        const answer = await ask(ctx);
+        if (!ctx.isRunning()) return false;
+        same = parseSamePerson(answer, name);
+        if (same === null && tries === 0) ctx.callbacks.onMessage('Director', `Just "yes" (I am ${known}) or "no" (someone new).`, BANNER_COLOR);
+    }
+    if (same) {
+        await viewer.rememberFace(dataUrl, true);
+        return false;
+    }
+    seat.giveBack = viewer.startGuest();
+    ctx.callbacks.onMessage('Director', `🎟️ Playing as a guest: your double is deleted when the scene ends, and ${known}'s is back next time.`, BANNER_COLOR);
+    return true;
+}
+
+async function welcome(ctx: ModeContext, viewer: ViewerHub): Promise<void> {
+    const p = viewer.getProfile();
     if (!p.name) {
         await say(ctx, HOST, '(You are hosting "Uno Secundo": tonight the cast builds a live impression of the audience member watching. Welcome them warmly and ask their name.)');
         const name = await ask(ctx);
         if (!ctx.isRunning()) return;
         if (name) await viewer.update((prev) => ProfileOps.addQuote(ProfileOps.setName(prev, name.replace(/^(i'?m|my name is|it'?s)\s+/i, '').split(/[,.!]/)[0]), name));
-        p = viewer.getProfile();
     } else {
         await say(ctx, HOST, `(You are hosting "Uno Secundo". ${p.name} is back! Welcome them back and tell them the cast is going to brush up their impression.)`);
     }
+}
+
+async function castingCall(ctx: ModeContext, viewer: ViewerHub, seat: Seat): Promise<void> {
+    const early = viewer.latestImage();
+    if (early) await checkWhoIsWatching(ctx, viewer, seat, early.dataUrl);
+    if (!ctx.isRunning()) return;
+    await welcome(ctx, viewer);
+    if (!ctx.isRunning()) return;
 
     // Look at them.
     if (!viewer.latestImage()) {
-        ctx.callbacks.onMessage('Director', '📷 Turn on the camera and snap, or 🖼 upload a photo — or just type to skip.', BANNER_COLOR);
+        ctx.callbacks.onMessage('Director', '📷 Turn on the camera and snap, or 🖼 upload a photo — or just type to skip. Your photo and the face print used to recognise you next time stay in this browser; "Forget me" deletes them.', BANNER_COLOR);
         await say(ctx, 'scientist', '(Ask the audience member to show their face — camera snapshot or a photo — for "visual calibration". Or they can describe themselves.)');
         const reply = await ask(ctx, true);
         if (!ctx.isRunning()) return;
@@ -171,6 +238,10 @@ async function castingCall(ctx: ModeContext, viewer: ViewerHub): Promise<void> {
     }
     const img = viewer.latestImage();
     if (img) {
+        // A photo that only arrived now may reveal that the person just welcomed is someone else.
+        if (!early && (await checkWhoIsWatching(ctx, viewer, seat, img.dataUrl))) await welcome(ctx, viewer);
+        if (!ctx.isRunning()) return;
+        void viewer.rememberFace(img.dataUrl);
         await viewer.update((prev) => (prev.photos.some((ph) => ph.dataUrl === img.dataUrl) ? prev : ProfileOps.addPhoto(prev, img.dataUrl, img.source)));
         const saw = await describePhoto(ctx, viewer);
         const a = viewer.getProfile().appearance;
@@ -210,10 +281,13 @@ export async function runUnoSecundoLoop(_scenario: Scenario, ctx: ModeContext): 
         return;
     }
     await viewer.whenReady();
+    viewer.endGuest(); // left over from a run that is still unwinding
+    const releaseEmbedder = viewer.holdEmbedder();
+    const seat: Seat = { giveBack: () => {} };
 
     let entered = false;
     try {
-        await castingCall(ctx, viewer);
+        await castingCall(ctx, viewer, seat);
         if (!ctx.isRunning()) return;
 
         ctx.callbacks.onMessage('Director', '🧠 Compiling your personality…', '#888');
@@ -221,8 +295,15 @@ export async function runUnoSecundoLoop(_scenario: Scenario, ctx: ModeContext): 
         if (!ctx.isRunning()) return;
 
         // Act 2: the double walks on.
-        let profile = viewer.getProfile();
-        let double = buildDoubleAgent(profile);
+        const profile = viewer.getProfile();
+        const double = buildDoubleAgent(profile);
+        const sayAsDouble = (prompt: string, topic: string) => {
+            // Rebuilt every turn: new quotes and ratings land, and the real lines fit the topic.
+            ctx.manager.setGuestAgent(buildDoubleAgent(viewer.getProfile(), topic));
+            return say(ctx, double.id, prompt);
+        };
+        void viewer.rememberVoice();
+        void viewer.rememberWords();
         ctx.manager.setGuestAgent(double);
         ctx.callbacks.onGuestEnter?.({ id: double.id, name: double.name, color: double.color, voiceStyle: profile.voice.style ?? 'F1' });
         entered = true;
@@ -230,7 +311,7 @@ export async function runUnoSecundoLoop(_scenario: Scenario, ctx: ModeContext): 
         ctx.callbacks.onMessage('Director', `🚪 ${double.name} walks on. Talk to yourself! Type "that's me" or "not me" to rate the impression.`, BANNER_COLOR);
 
         await say(ctx, HOST, `(Introduce "${double.name}", a perfect copy of the audience member, built from everything they just told you. Big showbiz intro.)`);
-        let lastDoubleLine = (await say(ctx, double.id, `(Walk on stage as ${profile.name || 'the audience member'}. Say hi to the cast and to "the other you" watching.)`)) ?? '';
+        let lastDoubleLine = (await sayAsDouble(`(Walk on stage as ${profile.name || 'the audience member'}. Say hi to the cast and to "the other you" watching.)`, '')) ?? '';
 
         let round = 0;
         while (ctx.isRunning()) {
@@ -245,26 +326,27 @@ export async function runUnoSecundoLoop(_scenario: Scenario, ctx: ModeContext): 
                     : `(The real audience member says "that's not me!" Tease the double and tell it to recalibrate.)`);
             } else if (input) {
                 await viewer.update((p) => ProfileOps.addQuote(p, input));
-                lastDoubleLine = (await say(ctx, double.id, `(The real you just said: "${input}". Respond to yourself — agree too hard, or argue with yourself.)`)) ?? lastDoubleLine;
+                lastDoubleLine = (await sayAsDouble(`(The real you just said: "${input}". Respond to yourself — agree too hard, or argue with yourself.)`, input)) ?? lastDoubleLine;
             }
 
-            // Refresh the persona every few rounds so new quotes and ratings land.
+            // Keep the stored embeddings in step with new lines and voice samples.
             if (++round % 3 === 0) {
-                profile = viewer.getProfile();
-                double = buildDoubleAgent(profile);
-                ctx.manager.setGuestAgent(double);
+                void viewer.rememberVoice();
+                void viewer.rememberWords();
             }
 
             if (!ctx.isRunning()) break;
             const reactor = (['philosopher', 'scientist', 'comedian'] as const)[round % 3];
-            await say(ctx, reactor, `(React to ${double.name} as if comparing them to the real audience member. One line, then toss them a prompt.)`);
+            const tossed = await say(ctx, reactor, `(React to ${double.name} as if comparing them to the real audience member. One line, then toss them a prompt.)`);
             const beat = DOUBLE_BEATS[round % DOUBLE_BEATS.length].replace(/\{\{name\}\}/g, profile.name || 'the audience member');
-            lastDoubleLine = (await say(ctx, double.id, beat)) ?? lastDoubleLine;
+            lastDoubleLine = (await sayAsDouble(beat, `${beat} ${tossed ?? ''}`)) ?? lastDoubleLine;
         }
     } finally {
         if (entered) {
             ctx.manager.setGuestAgent(null);
             ctx.callbacks.onGuestExit?.(UNO_SECUNDO_AGENT_ID);
         }
+        seat.giveBack();
+        releaseEmbedder();
     }
 }

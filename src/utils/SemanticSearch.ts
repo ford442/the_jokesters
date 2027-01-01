@@ -4,6 +4,9 @@ export interface MemorySnippet {
     score: number;
 }
 
+/** Length of a {@link SemanticSearch.embed} vector. */
+export const TEXT_EMBEDDING_DIM = 512;
+
 export class SemanticSearch {
     /**
      * Tokenizes text into lowercase words.
@@ -75,6 +78,22 @@ export class SemanticSearch {
 
         if (norm1 === 0 || norm2 === 0) return 0;
         return dotProduct / (Math.sqrt(norm1) * Math.sqrt(norm2));
+    }
+
+    /**
+     * Fixed-size version of the term-frequency vector: each token is hashed (FNV-1a) into one of
+     * {@link TEXT_EMBEDDING_DIM} signed buckets, L2-normalized. Unlike the corpus-bound TF-IDF maps
+     * used for search, these can be stored and compared across corpora. All zeros without tokens.
+     */
+    public static embed(text: string): Float32Array {
+        const vec = new Float32Array(TEXT_EMBEDDING_DIM);
+        for (const [token, weight] of this.calculateTF(this.tokenize(text))) {
+            let hash = 0x811c9dc5;
+            for (let i = 0; i < token.length; i++) hash = Math.imul(hash ^ token.charCodeAt(i), 0x01000193) >>> 0;
+            vec[(hash >>> 1) % TEXT_EMBEDDING_DIM] += hash & 1 ? weight : -weight;
+        }
+        const norm = Math.hypot(...vec);
+        return norm ? vec.map(v => v / norm) : vec;
     }
 
     /**

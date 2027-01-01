@@ -5,7 +5,7 @@
  * Object stores (DB `jokesters-uno-secundo`):
  *   profile — the single JSON profile under key "me"
  *   blobs   — raw media (mic sample) keyed by string
- *   tensors — reserved: ArrayBuffers for UnoSecundoProfile.neural.tensors[].key
+ *   tensors — ArrayBuffers for UnoSecundoProfile.neural.tensors[].key (embeddings)
  */
 import { parseProfile, type UnoSecundoProfile } from './unoSecundoProfile'
 

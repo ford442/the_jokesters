@@ -101,7 +101,15 @@ describe('ViewerHub', () => {
     await hub.update((p) => ProfileOps.setName(p, 'Ada'))
     expect((await store.load())?.name).toBe('Ada')
     await store.putTensor('t', new ArrayBuffer(4))
+    await hub.rememberWords() // nothing said yet: no tensor
+    expect(hub.getProfile().neural.tensors).toEqual([])
+    await hub.update((p) => ProfileOps.addQuote(p, 'hello'))
+    await hub.rememberWords()
+    const [ref] = hub.getProfile().neural.tensors
+    expect(await store.getTensor(ref.key)).not.toBeNull()
     await hub.forget()
+    expect(hub.getProfile().neural.tensors).toEqual([])
+    expect(await store.getTensor(ref.key)).toBeNull()
     expect(hub.getProfile().name).toBe('')
     expect(await store.load()).toBeNull()
     expect(await store.getTensor('t')).toBeNull()

@@ -43,6 +43,10 @@ CHECKS = [
     # Voice styles
     ("Voice: M1", "/tts/voice_styles/M1.json"),
     ("Voice: F1", "/tts/voice_styles/F1.json"),
+    # Uno Secundo embeddings
+    ("Viewer: face detector", "/viewer-embeddings/face_detection_yunet_2023mar.onnx"),
+    ("Viewer: face recognizer", "/viewer-embeddings/face_recognition_sface_2021dec_int8.onnx"),
+    ("Viewer: speaker model", "/viewer-embeddings/wespeaker_voxceleb_resnet34_lm.onnx"),
     # wllama
     ("wllama: single-thread", "/wllama-wasm/single-thread.wasm"),
     ("wllama: multi-thread", "/wllama-wasm/multi-thread.wasm"),
