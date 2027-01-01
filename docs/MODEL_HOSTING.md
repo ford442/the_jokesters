@@ -26,6 +26,7 @@ downloads with full range header support.
 | Transformers.js | `/data/files/models/transformers/{org}/{model}/` | ONNX models for Transformers.js engine |
 | TTS ONNX | `/data/files/models/tts/onnx/` | Supertonic TTS model files |
 | TTS Voices | `/data/files/models/tts/voice_styles/` | Voice style JSON files (M1, M2, F1, F2) |
+| Viewer embeddings | `/data/files/models/viewer-embeddings/` | Uno Secundo face + speaker models: YuNet (MIT), SFace (Apache-2.0), WeSpeaker ResNet34-LM (CC-BY-4.0) |
 | wllama WASM | `/data/files/models/wllama-wasm/` | llama.cpp WASM runtime binaries |
 
 ## Quick Start
@@ -81,6 +82,13 @@ export VPS_KEY_PATH=~/.ssh/id_rsa
 python scripts/upload_staged_to_vps.py
 
 # Then sync Contabo → storage.1ink.us (see contabo_storage_manager/scripts/sync_models_to_1ink.sh)
+```
+
+**Viewer embeddings only** (~37 MB, run on the VPS, then sync to the CDN). Without these files Uno
+Secundo still runs; it just cannot recognise returning viewers or store face/voice embeddings:
+
+```bash
+python3 scripts/download_models_on_vps.py --viewer-embeddings
 ```
 
 ### 4. Verify Uploads
@@ -168,6 +176,10 @@ After upload, the VPS should look like this:
 │       ├── M2.json
 │       ├── F1.json
 │       └── F2.json
+├── viewer-embeddings/
+│   ├── face_detection_yunet_2023mar.onnx
+│   ├── face_recognition_sface_2021dec_int8.onnx
+│   └── wespeaker_voxceleb_resnet34_lm.onnx
 └── wllama-wasm/
     ├── single-thread.wasm
     └── multi-thread.wasm

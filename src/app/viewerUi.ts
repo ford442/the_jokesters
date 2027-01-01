@@ -48,7 +48,7 @@ export function wireViewerUi(deps: ViewerUiDeps): void {
   const uploadBtn = button('🖼 Photo', 'Upload a photo to show the cast')
   const micBtn = button('🎤 Mic', 'Talk instead of typing (speech recognition)')
   const voiceBtn = button('🎙 Voice sample', 'Record 5 s so your Uno Secundo double gets the closest voice')
-  const forgetBtn = button('🗑 Forget me', 'Delete your Uno Secundo profile, photos and voice sample from this browser')
+  const forgetBtn = button('🗑 Forget me', 'Delete your Uno Secundo profile, photos, voice sample and face/voice prints from this browser')
   const file = h('input', { type: 'file', style: { display: 'none' } })
   file.accept = 'image/*'
   const preview = h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center' } })

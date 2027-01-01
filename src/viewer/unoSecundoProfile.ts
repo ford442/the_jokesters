@@ -6,13 +6,15 @@
  * lives only in this browser (IndexedDB, see profileStore.ts). The profile compiles to the
  * persona prompt of a sixth speaker that impersonates the viewer.
  *
- * `neural` is the reserved slot for future "brain tensor" data: references to binary tensors
- * (embeddings, LoRA deltas, activation snapshots…) stored alongside the profile. Nothing writes
- * it yet; the shape is fixed now so later backends do not need a migration.
+ * `neural` holds "brain tensor" data: references to binary tensors stored alongside the profile.
+ * Today that is the face, voice and persona embeddings (see ViewerHub.ts); the shape also fits
+ * LoRA deltas, activation snapshots… so later backends do not need a migration.
  */
 import { z } from 'zod'
 import { SUPERTONIC_STYLE_IDS, type SupertonicStyleId } from '../audio/voiceMap'
 import { analyzeSpeech, describeSpeech } from './speechTraits'
+import { VOICE_EMBEDDING } from './embeddings/embeddingModels'
+import { pickRelevant } from './personaRetrieval'
 
 export const UNO_SECUNDO_AGENT_ID = 'uno_secundo'
 export const PROFILE_VERSION = 1
@@ -85,7 +87,7 @@ export const UnoSecundoProfileSchema = z.object({
     .default({}),
   /** Viewer's ratings of the double: +1 "that's so me", -1 "not me", with the line rated. */
   feedback: z.array(z.object({ line: z.string().max(400), score: z.union([z.literal(1), z.literal(-1)]) })).max(40).default([]),
-  /** Reserved: future brain-tensor data (see file header). */
+  /** Brain-tensor data (see file header). */
   neural: z.object({ version: z.literal(0), tensors: z.array(TensorRefSchema).max(256) }).default({ version: 0, tensors: [] }),
 })
 export type UnoSecundoProfile = z.infer<typeof UnoSecundoProfileSchema>
@@ -129,7 +131,9 @@ export const ProfileOps = {
     return { ...p, personality, updatedAt: Date.now() }
   },
   setVoice(p: UnoSecundoProfile, voice: UnoSecundoProfile['voice']): UnoSecundoProfile {
-    return { ...p, voice: { ...p.voice, ...voice }, updatedAt: Date.now() }
+    // The speaker embedding describes the old sample; drop it so the new one gets embedded.
+    const tensors = voice.sampleKey === p.voice.sampleKey ? p.neural.tensors : p.neural.tensors.filter((t) => t.name !== VOICE_EMBEDDING)
+    return { ...p, voice: { ...p.voice, ...voice }, neural: { ...p.neural, tensors }, updatedAt: Date.now() }
   },
   rate(p: UnoSecundoProfile, line: string, score: 1 | -1): UnoSecundoProfile {
     return { ...p, feedback: pushCapped(p.feedback, { line: line.slice(0, 400), score }, 40), updatedAt: Date.now() }
@@ -162,9 +166,10 @@ function appearanceLine(a: Appearance): string {
 
 /**
  * System prompt for the double. It plays the viewer *affectionately* — an impression, not a
- * roast — and never invents sensitive facts the viewer did not give.
+ * roast — and never invents sensitive facts the viewer did not give. With a `topic` (what the
+ * double is about to respond to) the facts and real lines are the ones that bear on it.
  */
-export function buildDoublePersona(p: UnoSecundoProfile): string {
+export function buildDoublePersona(p: UnoSecundoProfile, topic = ''): string {
   const who = p.name || 'the audience member'
   const lines: string[] = [
     `You are UNO SECUNDO: a live, affectionate impersonation of ${who}, the person watching this show.`,
@@ -178,10 +183,10 @@ export function buildDoublePersona(p: UnoSecundoProfile): string {
     if (p.personality.humor) lines.push(`Sense of humor: ${p.personality.humor}.`)
     if (p.personality.obsessions?.length) lines.push(`You keep bringing up: ${p.personality.obsessions.join(', ')}.`)
   }
-  if (p.facts.length) lines.push(`Things you said about yourself: ${p.facts.slice(-12).join(' | ')}.`)
+  if (p.facts.length) lines.push(`Things you said about yourself: ${pickRelevant(p.facts, topic, 12).join(' | ')}.`)
   const speech = describeSpeech(analyzeSpeech(p.quotes))
   if (speech) lines.push(`How you talk: ${speech}.`)
-  const samples = p.quotes.slice(-4)
+  const samples = pickRelevant(p.quotes, topic, 4)
   if (samples.length) lines.push(`Real lines of yours to echo (do not just repeat them): ${samples.map((q) => `"${q}"`).join(' ')}`)
   const liked = p.feedback.filter((f) => f.score > 0).slice(-3)
   const missed = p.feedback.filter((f) => f.score < 0).slice(-3)

@@ -10,8 +10,10 @@ Usage (on the VPS):
     cd /root/the_jokesters
     pip install huggingface_hub
     python3 scripts/download_models_on_vps.py
+    python3 scripts/download_models_on_vps.py --viewer-embeddings   # only the Uno Secundo models (~37 MB)
 """
 
+import hashlib
 import json
 import os
 import sys
@@ -97,6 +99,21 @@ VOICE_BASE_URL = os.environ.get(
 )
 
 
+# Uno Secundo embeddings (src/viewer/embeddings/embeddingModels.ts), pinned to exact revisions:
+# (served file name, repo_id, revision, file in repo, sha256)
+VIEWER_EMBEDDING_MODELS = [
+    ("face_detection_yunet_2023mar.onnx", "opencv/face_detection_yunet",
+     "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310", "face_detection_yunet_2023mar.onnx",
+     "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"),
+    ("face_recognition_sface_2021dec_int8.onnx", "opencv/face_recognition_sface",
+     "3d7082438a6e4551e840c9b2bb60b71e8da4b524", "face_recognition_sface_2021dec_int8.onnx",
+     "2b0e941e6f16cc048c20aee0c8e31f569118f65d702914540f7bfdc14048d78a"),
+    ("wespeaker_voxceleb_resnet34_lm.onnx", "onnx-community/wespeaker-voxceleb-resnet34-LM",
+     "6a61a1833ff2583aabeba044f5c8221f00b67ceb", "onnx/model.onnx",
+     "3955447b0499dc9e0a4541a895df08b03c69098eba4e56c02b5603e9f7f4fcbb"),
+]
+
+
 def download_file(url: str, dest: Path):
     """Download a file with progress."""
     if dest.exists():
@@ -172,6 +189,19 @@ def download_voice_styles():
         download_file(url, voice_dir / filename)
 
 
+def download_viewer_embedding_models():
+    print("\n🪞 Downloading Uno Secundo embedding models...")
+    dest_dir = BASE_DIR / "viewer-embeddings"
+    dest_dir.mkdir(exist_ok=True)
+    for filename, repo_id, revision, hf_file, sha256 in VIEWER_EMBEDDING_MODELS:
+        dest = dest_dir / filename
+        download_file(f"https://huggingface.co/{repo_id}/resolve/{revision}/{hf_file}", dest)
+        actual = hashlib.sha256(dest.read_bytes()).hexdigest()
+        if actual != sha256:
+            dest.unlink()
+            raise RuntimeError(f"{filename}: sha256 {actual} does not match the pinned {sha256}")
+
+
 def print_summary():
     print("\n" + "=" * 60)
     print("DOWNLOAD SUMMARY")
@@ -193,6 +223,10 @@ def print_summary():
 
 
 def main():
+    if "--viewer-embeddings" in sys.argv:
+        download_viewer_embedding_models()
+        return
+
     print("Jokesters Model Downloader for VPS")
     print(f"Target directory: {BASE_DIR}")
     print("This will download ~35 GB of models. Press Ctrl+C to abort.")
@@ -206,6 +240,7 @@ def main():
     download_wllama_wasm()
     download_tts_models()
     download_voice_styles()
+    download_viewer_embedding_models()
 
     print_summary()
 
