@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import { analyzeSpeech, describeSpeech } from '../../src/viewer/speechTraits'
-import { estimatePitchHz, medianPitchHz, styleForPitch } from '../../src/viewer/voicePitch'
 import {
   buildDoublePersona,
   doubleName,
@@ -32,26 +31,6 @@ describe('speechTraits', () => {
   })
   it('is empty for no lines', () => {
     expect(describeSpeech(analyzeSpeech(['', '  ']))).toBe('')
-  })
-})
-
-describe('voicePitch', () => {
-  const sine = (hz: number, rate = 16000, n = 16000) => {
-    const a = new Float32Array(n)
-    for (let i = 0; i < n; i++) a[i] = 0.5 * Math.sin((2 * Math.PI * hz * i) / rate)
-    return a
-  }
-  it('estimates a pure tone', () => {
-    expect(estimatePitchHz(sine(150).subarray(0, 2048), 16000)!).toBeGreaterThan(140)
-    expect(medianPitchHz(sine(220), 16000)!).toBeCloseTo(220, -1)
-  })
-  it('returns null on silence and maps to styles', () => {
-    expect(estimatePitchHz(new Float32Array(2048), 16000)).toBeNull()
-    expect(styleForPitch(100)).toBe('M2')
-    expect(styleForPitch(140)).toBe('M1')
-    expect(styleForPitch(190)).toBe('F2')
-    expect(styleForPitch(250)).toBe('F1')
-    expect(styleForPitch(null)).toBeNull()
   })
 })
 

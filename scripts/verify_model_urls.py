@@ -47,6 +47,9 @@ CHECKS = [
     ("Viewer: face detector", "/viewer-embeddings/face_detection_yunet_2023mar.onnx"),
     ("Viewer: face recognizer", "/viewer-embeddings/face_recognition_sface_2021dec_int8.onnx"),
     ("Viewer: speaker model", "/viewer-embeddings/wespeaker_voxceleb_resnet34_lm.onnx"),
+    # Uno Secundo voice cloning
+    ("Viewer: voice print", "/voice-clone/openvoice_v2_ref_encoder_int8.onnx"),
+    ("Viewer: voice converter", "/voice-clone/openvoice_v2_converter_int8.onnx"),
     # wllama
     ("wllama: single-thread", "/wllama-wasm/single-thread.wasm"),
     ("wllama: multi-thread", "/wllama-wasm/multi-thread.wasm"),

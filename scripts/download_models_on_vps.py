@@ -11,6 +11,7 @@ Usage (on the VPS):
     pip install huggingface_hub
     python3 scripts/download_models_on_vps.py
     python3 scripts/download_models_on_vps.py --viewer-embeddings   # only the Uno Secundo models (~37 MB)
+    python3 scripts/download_models_on_vps.py --voice-clone         # only the voice cloning models (~34 MB)
 """
 
 import hashlib
@@ -113,6 +114,16 @@ VIEWER_EMBEDDING_MODELS = [
      "3955447b0499dc9e0a4541a895df08b03c69098eba4e56c02b5603e9f7f4fcbb"),
 ]
 
+# Uno Secundo voice cloning (src/viewer/cloning/cloningModels.ts), same columns.
+VOICE_CLONE_MODELS = [
+    ("openvoice_v2_ref_encoder_int8.onnx", "moonbox-dev/OpenVoiceV2-ONNX",
+     "1be2e319a10a88ff2d268eb1ec2977740df729f2", "int8/ref_encoder.onnx",
+     "2e8b8b34c880b6f5759b31e7a8ee4ac0a5eeeca2362ec5d1270c10793703ad02"),
+    ("openvoice_v2_converter_int8.onnx", "moonbox-dev/OpenVoiceV2-ONNX",
+     "1be2e319a10a88ff2d268eb1ec2977740df729f2", "int8/converter.onnx",
+     "17c254cb33ca437f192d80e3bdc9cfdde39620aeb995a472345352e393955b64"),
+]
+
 
 def download_file(url: str, dest: Path):
     """Download a file with progress."""
@@ -189,17 +200,27 @@ def download_voice_styles():
         download_file(url, voice_dir / filename)
 
 
-def download_viewer_embedding_models():
-    print("\n🪞 Downloading Uno Secundo embedding models...")
-    dest_dir = BASE_DIR / "viewer-embeddings"
+def download_pinned_models(folder: str, models):
+    """Download (name, repo, revision, file, sha256) entries and check their hashes."""
+    dest_dir = BASE_DIR / folder
     dest_dir.mkdir(exist_ok=True)
-    for filename, repo_id, revision, hf_file, sha256 in VIEWER_EMBEDDING_MODELS:
+    for filename, repo_id, revision, hf_file, sha256 in models:
         dest = dest_dir / filename
         download_file(f"https://huggingface.co/{repo_id}/resolve/{revision}/{hf_file}", dest)
         actual = hashlib.sha256(dest.read_bytes()).hexdigest()
         if actual != sha256:
             dest.unlink()
             raise RuntimeError(f"{filename}: sha256 {actual} does not match the pinned {sha256}")
+
+
+def download_viewer_embedding_models():
+    print("\n🪞 Downloading Uno Secundo embedding models...")
+    download_pinned_models("viewer-embeddings", VIEWER_EMBEDDING_MODELS)
+
+
+def download_voice_clone_models():
+    print("\n🎙️  Downloading Uno Secundo voice cloning models...")
+    download_pinned_models("voice-clone", VOICE_CLONE_MODELS)
 
 
 def print_summary():
@@ -223,8 +244,11 @@ def print_summary():
 
 
 def main():
-    if "--viewer-embeddings" in sys.argv:
-        download_viewer_embedding_models()
+    only = {"--viewer-embeddings": download_viewer_embedding_models, "--voice-clone": download_voice_clone_models}
+    chosen = [download for flag, download in only.items() if flag in sys.argv]
+    if chosen:
+        for download in chosen:
+            download()
         return
 
     print("Jokesters Model Downloader for VPS")
@@ -241,6 +265,7 @@ def main():
     download_tts_models()
     download_voice_styles()
     download_viewer_embedding_models()
+    download_voice_clone_models()
 
     print_summary()
 

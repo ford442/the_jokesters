@@ -27,6 +27,7 @@ downloads with full range header support.
 | TTS ONNX | `/data/files/models/tts/onnx/` | Supertonic TTS model files |
 | TTS Voices | `/data/files/models/tts/voice_styles/` | Voice style JSON files (M1, M2, F1, F2) |
 | Viewer embeddings | `/data/files/models/viewer-embeddings/` | Uno Secundo face + speaker models: YuNet (MIT), SFace (Apache-2.0), WeSpeaker ResNet34-LM (CC-BY-4.0) |
+| Voice cloning | `/data/files/models/voice-clone/` | Uno Secundo double's voice: OpenVoice V2 tone converter, int8 (MIT) |
 | wllama WASM | `/data/files/models/wllama-wasm/` | llama.cpp WASM runtime binaries |
 
 ## Quick Start
@@ -89,6 +90,13 @@ Secundo still runs; it just cannot recognise returning viewers or store face/voi
 
 ```bash
 python3 scripts/download_models_on_vps.py --viewer-embeddings
+```
+
+**Voice cloning only** (~34 MB, same steps). Without these files the double speaks in the nearest
+Supertonic style with its pitch and speed adjusted ([why this model](./VOICE_CLONING_SPIKE.md)):
+
+```bash
+python3 scripts/download_models_on_vps.py --voice-clone
 ```
 
 ### 4. Verify Uploads
@@ -180,6 +188,9 @@ After upload, the VPS should look like this:
 │   ├── face_detection_yunet_2023mar.onnx
 │   ├── face_recognition_sface_2021dec_int8.onnx
 │   └── wespeaker_voxceleb_resnet34_lm.onnx
+├── voice-clone/
+│   ├── openvoice_v2_ref_encoder_int8.onnx
+│   └── openvoice_v2_converter_int8.onnx
 └── wllama-wasm/
     ├── single-thread.wasm
     └── multi-thread.wasm

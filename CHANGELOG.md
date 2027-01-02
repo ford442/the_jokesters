@@ -10,6 +10,7 @@ First versioned release.
 - MLC WebLLM, llama.cpp WASM, Transformers.js and optional API engines; CPU/WASM fallback without WebGPU
 - 100+ Director modes, cast editor, stage kits, show music, clip recording
 - Script Player, local party mode, personality records and user impersonation
+- Uno Secundo: the double speaks in the viewer's own voice, cloned on the device from a 5 s sample
 
 ### Release hardening
 

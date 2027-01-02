@@ -19,6 +19,7 @@ import { PartySession } from '../party/PartySession'
 import { describeDirective } from '../party/partyVotes'
 import { wirePartyPanel } from './partyPanel'
 import { ViewerHub } from '../viewer/ViewerHub'
+import { UNO_SECUNDO_AGENT_ID } from '../viewer/unoSecundoProfile'
 import { wireViewerUi } from './viewerUi'
 
 export interface SceneControllerDeps {
@@ -153,6 +154,10 @@ export function wireSceneController(deps: SceneControllerDeps): void {
     sendBtn: dom.sendBtn,
     getDirector,
     isCastSpeaking: () => speechQueue.isBusy(),
+    speakAsDouble: async (text) => {
+      const { audioData, sampleRate, visemes } = await speechQueue.synthesizeOrTakeCached(text, UNO_SECUNDO_AGENT_ID, { speed: 1 })
+      speechQueue.add(audioData, sampleRate, { agentId: UNO_SECUNDO_AGENT_ID, text, visemes })
+    },
     onStatus: (text, color) => chatLog.addMessage('System', text, color ?? '#888'),
   })
 

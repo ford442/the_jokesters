@@ -2,6 +2,8 @@
  * Viewer bar: lets the show see (📷 camera / 🖼 upload) and hear (🎤 speech recognition) the
  * person watching, and shows the Uno Secundo profile meter with a "Forget me" button.
  *
+ * - The voice sample can be re-recorded, and ▶ plays the double's voice. It is only ever recorded here,
+ *   by the viewer: no voice files are accepted.
  * - Final speech transcripts are sent exactly like typed chat (so every mode can hear you).
  * - A snapshot/upload during a running scene is announced to the cast as a `📷` line, so any
  *   mode can riff on it; Uno Secundo additionally files it in the profile.
@@ -14,6 +16,8 @@ import type { ViewerHub } from '../viewer/ViewerHub'
 import { profileCompleteness } from '../viewer/unoSecundoProfile'
 import { PHOTO_LINE_PREFIX } from '../viewer/ViewerSenses'
 
+const VOICE_SAMPLE_MS = 5000
+const PREVIEW_LINE = "Hi, I'm you."
 
 export interface ViewerUiDeps {
   viewer: ViewerHub
@@ -23,6 +27,8 @@ export interface ViewerUiDeps {
   getDirector: () => Director | null
   /** True while the cast is talking — speech heard then is likely the speakers, not the viewer. */
   isCastSpeaking?: () => boolean
+  /** Say a line in the double's voice. */
+  speakAsDouble: (text: string) => Promise<void>
   onStatus: (text: string, color?: string) => void
 }
 
@@ -38,7 +44,7 @@ function button(label: string, title: string): HTMLButtonElement {
 }
 
 export function wireViewerUi(deps: ViewerUiDeps): void {
-  const { viewer, scope, userInput, sendBtn, getDirector, onStatus, isCastSpeaking } = deps
+  const { viewer, scope, userInput, sendBtn, getDirector, onStatus, isCastSpeaking, speakAsDouble } = deps
   const senses = viewer.senses
   const anchor = document.getElementById('chat-log')
   if (!anchor?.parentElement) return
@@ -47,7 +53,8 @@ export function wireViewerUi(deps: ViewerUiDeps): void {
   const snapBtn = button('📸 Snap', 'Show the cast a snapshot')
   const uploadBtn = button('🖼 Photo', 'Upload a photo to show the cast')
   const micBtn = button('🎤 Mic', 'Talk instead of typing (speech recognition)')
-  const voiceBtn = button('🎙 Voice sample', 'Record 5 s so your Uno Secundo double gets the closest voice')
+  const voiceBtn = button('🎙 Voice sample', 'Record 5 s of your own voice so your Uno Secundo double sounds like you (stays on this device)')
+  const hearBtn = button('▶ Hear it', 'Hear your double say a line. The first time, this downloads about 34 MB.')
   const forgetBtn = button('🗑 Forget me', 'Delete your Uno Secundo profile, photos, voice sample and face/voice prints from this browser')
   const file = h('input', { type: 'file', style: { display: 'none' } })
   file.accept = 'image/*'
@@ -59,7 +66,7 @@ export function wireViewerUi(deps: ViewerUiDeps): void {
   if (!senses.speechSupported) { micBtn.disabled = true; micBtn.title = 'Speech recognition is not supported in this browser' }
 
   const bar = h('div', { className: 'viewer-bar', style: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center', margin: '6px 0' } },
-    camBtn, snapBtn, uploadBtn, micBtn, voiceBtn, preview, interim, meter, forgetBtn, file)
+    camBtn, snapBtn, uploadBtn, micBtn, voiceBtn, hearBtn, preview, interim, meter, forgetBtn, file)
   anchor.insertAdjacentElement('afterend', bar)
   scope.add(() => bar.remove())
 
@@ -82,8 +89,11 @@ export function wireViewerUi(deps: ViewerUiDeps): void {
     }
     setChildren(preview, ...kids)
   }
+  const voiceLabel = () => (viewer.getProfile().voice.sampleKey ? '🎙 Re-record voice' : '🎙 Voice sample')
   const renderMeter = () => {
     const p = viewer.getProfile()
+    if (!voiceBtn.disabled) voiceBtn.textContent = voiceLabel()
+    hearBtn.style.display = p.voice.pitchHz ? '' : 'none'
     meter.textContent = `🪞 Uno Secundo ${profileCompleteness(p)}%${p.name ? ` · ${p.name}` : ''}`
   }
   scope.add(senses.onStateChange(refresh))
@@ -132,12 +142,25 @@ export function wireViewerUi(deps: ViewerUiDeps): void {
     else if (!senses.startListening()) onStatus('Speech recognition is not supported in this browser.', '#ff6b6b')
   })
   scope.listen(voiceBtn, 'click', () => {
+    // The sample must be the viewer's voice, not the cast's.
+    if (isCastSpeaking?.()) { onStatus('🎙 Wait until the cast stops talking, then record.', '#888'); return }
     voiceBtn.disabled = true
+    hearBtn.disabled = true
     voiceBtn.textContent = '🔴 Recording 5 s…'
-    viewer.captureVoice(5000)
-      .then((v) => onStatus(v.style ? `🎙 Voice matched to style ${v.style}${v.pitchHz ? ` (~${Math.round(v.pitchHz)} Hz)` : ''}.` : '🎙 Could not hear a clear voice — try again closer to the mic.', '#c56cf0'))
-      .catch((e: unknown) => onStatus(`Mic unavailable: ${e instanceof Error ? e.message : String(e)}`, '#ff6b6b'))
-      .finally(() => { voiceBtn.disabled = false; voiceBtn.textContent = '🎙 Voice sample' })
+    viewer.captureVoice(VOICE_SAMPLE_MS)
+      .then((v) => onStatus(v ? '🎙 Got your voice. Press ▶ to hear your double, or record again.' : '🎙 Could not hear a clear voice — try again closer to the mic.', '#c56cf0'))
+      .catch((e: unknown) => onStatus(`Voice sample failed: ${e instanceof Error ? e.message : String(e)}`, '#ff6b6b'))
+      .finally(() => { voiceBtn.disabled = false; hearBtn.disabled = false; renderMeter() })
+  })
+  scope.listen(hearBtn, 'click', () => {
+    if (isCastSpeaking?.()) { onStatus('▶ Wait until the cast stops talking.', '#888'); return }
+    const release = viewer.doubleVoice.hold()
+    hearBtn.disabled = true
+    hearBtn.textContent = '⏳ Preparing…'
+    viewer.doubleVoice.ready()
+      .then(() => speakAsDouble(PREVIEW_LINE))
+      .catch((e: unknown) => onStatus(`Voice preview failed: ${e instanceof Error ? e.message : String(e)}`, '#ff6b6b'))
+      .finally(() => { release(); hearBtn.disabled = false; hearBtn.textContent = '▶ Hear it' })
   })
   scope.listen(forgetBtn, 'click', () => {
     void viewer.forget().then(() => onStatus('🗑 Uno Secundo profile deleted from this browser.', '#888'))

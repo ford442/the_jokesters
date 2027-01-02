@@ -14,6 +14,8 @@ import {
     type UnoSecundoProfile,
 } from '../../viewer/unoSecundoProfile';
 import type { ViewerHub } from '../../viewer/ViewerHub';
+import { matchVoice } from '../../viewer/voicePitch';
+import { DEFAULT_VOICE_STYLE } from '../../audio/voiceMap';
 import { PHOTO_LINE_PREFIX } from '../../viewer/ViewerSenses';
 
 /**
@@ -256,7 +258,7 @@ async function castingCall(ctx: ModeContext, viewer: ViewerHub, seat: Seat): Pro
     }
 
     if (!viewer.getProfile().voice.style) {
-        ctx.callbacks.onMessage('Director', '🎙️ Optional: press "Voice sample" and talk for 5 s so your double gets the closest voice.', BANNER_COLOR);
+        ctx.callbacks.onMessage('Director', '🎙️ Optional: press "Voice sample" and talk for 5 s so your double sounds like you. The recording stays in this browser; "Forget me" deletes it.', BANNER_COLOR);
     }
 
     // Interview.
@@ -283,6 +285,7 @@ export async function runUnoSecundoLoop(_scenario: Scenario, ctx: ModeContext): 
     await viewer.whenReady();
     viewer.endGuest(); // left over from a run that is still unwinding
     const releaseEmbedder = viewer.holdEmbedder();
+    const releaseVoice = viewer.doubleVoice.hold();
     const seat: Seat = { giveBack: () => {} };
 
     let entered = false;
@@ -305,7 +308,7 @@ export async function runUnoSecundoLoop(_scenario: Scenario, ctx: ModeContext): 
         void viewer.rememberVoice();
         void viewer.rememberWords();
         ctx.manager.setGuestAgent(double);
-        ctx.callbacks.onGuestEnter?.({ id: double.id, name: double.name, color: double.color, voiceStyle: profile.voice.style ?? 'F1' });
+        ctx.callbacks.onGuestEnter?.({ id: double.id, name: double.name, color: double.color, voiceStyle: matchVoice(profile.voice)?.style ?? DEFAULT_VOICE_STYLE });
         entered = true;
         ctx.callbacks.onShowCue?.('act_break');
         ctx.callbacks.onMessage('Director', `🚪 ${double.name} walks on. Talk to yourself! Type "that's me" or "not me" to rate the impression.`, BANNER_COLOR);
@@ -348,5 +351,6 @@ export async function runUnoSecundoLoop(_scenario: Scenario, ctx: ModeContext): 
         }
         seat.giveBack();
         releaseEmbedder();
+        releaseVoice();
     }
 }

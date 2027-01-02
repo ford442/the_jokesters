@@ -7,12 +7,14 @@
  * persona prompt of a sixth speaker that impersonates the viewer.
  *
  * `neural` holds "brain tensor" data: references to binary tensors stored alongside the profile.
- * Today that is the face, voice and persona embeddings (see ViewerHub.ts); the shape also fits
+ * Today that is the face, voice and persona embeddings and the voice print the double is cloned
+ * from (see ViewerHub.ts); the shape also fits
  * LoRA deltas, activation snapshots… so later backends do not need a migration.
  */
 import { z } from 'zod'
 import { SUPERTONIC_STYLE_IDS, type SupertonicStyleId } from '../audio/voiceMap'
 import { analyzeSpeech, describeSpeech } from './speechTraits'
+import { VOICE_PRINT } from './cloning/cloningModels'
 import { VOICE_EMBEDDING } from './embeddings/embeddingModels'
 import { pickRelevant } from './personaRetrieval'
 
@@ -80,8 +82,10 @@ export const UnoSecundoProfileSchema = z.object({
   voice: z
     .object({
       pitchHz: z.number().positive().optional(),
+      /** Speaking rate in syllables per second of speech. */
+      rate: z.number().positive().optional(),
       style: z.enum(SUPERTONIC_STYLE_IDS as unknown as [SupertonicStyleId, ...SupertonicStyleId[]]).optional(),
-      /** Key of the raw mic sample in the store's `blobs` object store (for future cloning). */
+      /** Key of the raw mic sample in the store's `blobs` object store (what the double is cloned from). */
       sampleKey: z.string().optional(),
     })
     .default({}),
@@ -131,8 +135,8 @@ export const ProfileOps = {
     return { ...p, personality, updatedAt: Date.now() }
   },
   setVoice(p: UnoSecundoProfile, voice: UnoSecundoProfile['voice']): UnoSecundoProfile {
-    // The speaker embedding describes the old sample; drop it so the new one gets embedded.
-    const tensors = voice.sampleKey === p.voice.sampleKey ? p.neural.tensors : p.neural.tensors.filter((t) => t.name !== VOICE_EMBEDDING)
+    // The speaker tensors describe the old sample; drop them so the new one gets embedded.
+    const tensors = voice.sampleKey === p.voice.sampleKey ? p.neural.tensors : p.neural.tensors.filter((t) => t.name !== VOICE_EMBEDDING && t.name !== VOICE_PRINT)
     return { ...p, voice: { ...p.voice, ...voice }, neural: { ...p.neural, tensors }, updatedAt: Date.now() }
   },
   rate(p: UnoSecundoProfile, line: string, score: 1 | -1): UnoSecundoProfile {
