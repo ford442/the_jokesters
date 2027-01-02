@@ -5,7 +5,8 @@
  * Browser-only I/O. Every capture is user-initiated (button press) and stays in memory /
  * local IndexedDB; nothing is uploaded. Call `dispose()` to release camera and mic.
  */
-import { medianPitchHz } from './voicePitch'
+import { decodeAudio } from './decodeAudio'
+import { medianPitchHz, speakingRate } from './voicePitch'
 
 export type ImageSource = 'webcam' | 'upload'
 export interface ViewerImage {
@@ -19,6 +20,9 @@ export const PHOTO_LINE_PREFIX = '📷'
 
 /** Long edge of stored snapshots — enough for a VLM, small enough for IndexedDB and prompts. */
 export const SNAPSHOT_MAX_EDGE = 512
+
+/** Sample rate at which a voice sample is measured. */
+const ANALYSIS_RATE = 16000
 
 type Listener<T> = (v: T) => void
 
@@ -159,42 +163,26 @@ export class ViewerSenses {
   }
 
   /**
-   * Record `ms` of raw mic audio (separate from recognition) for voice matching.
-   * Returns the WebM/Opus blob and its median pitch.
+   * Record `ms` of raw mic audio (separate from recognition) for voice matching and cloning.
+   * Returns the encoded recording with its median pitch and speaking rate (null = not heard).
    */
-  async recordVoiceSample(ms = 5000): Promise<{ blob: Blob; pitchHz: number | null }> {
+  async recordVoiceSample(ms = 5000): Promise<{ blob: Blob; pitchHz: number | null; rate: number | null }> {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
     try {
-      const ctx = new AudioContext()
-      const src = ctx.createMediaStreamSource(stream)
-      const proc = ctx.createAnalyser()
-      proc.fftSize = 2048
-      src.connect(proc)
-      const chunks: Float32Array[] = []
-      const frame = new Float32Array(proc.fftSize)
       const recorder = new MediaRecorder(stream)
       const parts: Blob[] = []
       recorder.ondataavailable = (e) => { if (e.data.size) parts.push(e.data) }
-      recorder.start()
-      const started = performance.now()
-      await new Promise<void>((resolve) => {
-        const tick = () => {
-          proc.getFloatTimeDomainData(frame)
-          chunks.push(frame.slice())
-          if (performance.now() - started >= ms) resolve()
-          else setTimeout(tick, 40)
-        }
-        tick()
+      const stopped = new Promise<void>((resolve, reject) => {
+        recorder.onstop = () => resolve()
+        recorder.onerror = () => reject(new Error('Recording failed'))
       })
-      const stopped = new Promise<void>((r) => { recorder.onstop = () => r() })
-      recorder.stop()
-      await stopped
-      const rate = ctx.sampleRate
-      void ctx.close()
-      // Analyser snapshots overlap; median pitch over all of them is robust to that.
-      const all = new Float32Array(chunks.length * frame.length)
-      chunks.forEach((c, i) => all.set(c, i * frame.length))
-      return { blob: new Blob(parts, { type: recorder.mimeType || 'audio/webm' }), pitchHz: medianPitchHz(all, rate) }
+      recorder.start()
+      // Also ends early when the microphone is unplugged: the recorder then stops by itself.
+      const timer = setTimeout(() => recorder.stop(), ms)
+      await stopped.finally(() => clearTimeout(timer))
+      const blob = new Blob(parts, { type: recorder.mimeType || 'audio/webm' })
+      const pcm = await decodeAudio(blob, ANALYSIS_RATE)
+      return { blob, pitchHz: medianPitchHz(pcm, ANALYSIS_RATE), rate: speakingRate(pcm, ANALYSIS_RATE) }
     } finally {
       stream.getTracks().forEach((t) => t.stop())
     }

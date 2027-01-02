@@ -51,7 +51,7 @@ async function makeHub(opts: { profile?: UnoSecundoProfile; latest?: string; loa
   const seen = { latest: opts.latest }
   const senses = {
     latestImage: () => (seen.latest ? { dataUrl: seen.latest, source: 'webcam', at: 1 } : null),
-    recordVoiceSample: async () => ({ blob: new Blob(['x']), pitchHz: 140 }),
+    recordVoiceSample: async () => ({ blob: new Blob(['x']), pitchHz: 140, rate: 4 }),
     dispose: () => {},
   }
   const hub = new ViewerHub(store, senses as never, opts.load ?? (async () => embedder))

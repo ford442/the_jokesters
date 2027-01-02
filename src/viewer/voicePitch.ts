@@ -1,54 +1,89 @@
 /**
- * Uno Secundo: rough fundamental-frequency estimate from a mic sample, used to pick the hosted
- * Supertonic style closest to the viewer's voice. Supertonic only ships four styles (M1/M2/F1/F2),
- * so this is a nearest-match, not cloning — the raw sample is kept in the profile for a future
- * voice-cloning backend.
+ * Uno Secundo: measure the viewer's voice in a mic sample (pitch, speaking rate) and match it with
+ * the nearest hosted Supertonic style plus a pitch shift and a speed.
  */
-import type { SupertonicStyleId } from '../audio/voiceMap'
+import { trackPitch } from '../audio/pitch'
+import { SUPERTONIC_STYLE_IDS, type SupertonicStyleId } from '../audio/voiceMap'
 
-/** Autocorrelation pitch (Hz) of one frame, or null when the frame is silent/unvoiced. */
-export function estimatePitchHz(frame: Float32Array, sampleRate: number): number | null {
-  let rms = 0
-  for (let i = 0; i < frame.length; i++) rms += frame[i] * frame[i]
-  rms = Math.sqrt(rms / frame.length)
-  if (rms < 0.01) return null
-
-  const minLag = Math.floor(sampleRate / 400) // 400 Hz ceiling
-  const maxLag = Math.min(Math.floor(sampleRate / 60), frame.length - 1) // 60 Hz floor
-  let bestLag = -1
-  let best = 0
-  let zero = 0
-  for (let i = 0; i < frame.length; i++) zero += frame[i] * frame[i]
-  for (let lag = minLag; lag <= maxLag; lag++) {
-    let sum = 0
-    for (let i = 0; i + lag < frame.length; i++) sum += frame[i] * frame[i + lag]
-    if (sum > best) {
-      best = sum
-      bestLag = lag
-    }
-  }
-  if (bestLag < 0 || best / zero < 0.3) return null
-  return sampleRate / bestLag
+/** What the hosted styles sound like at speed 1, measured with the two functions below. */
+const STYLE_VOICES: Record<SupertonicStyleId, { pitchHz: number; rate: number }> = {
+  M1: { pitchHz: 124, rate: 4.2 },
+  M2: { pitchHz: 90, rate: 4.0 },
+  F1: { pitchHz: 174, rate: 3.6 },
+  F2: { pitchHz: 219, rate: 4.9 },
 }
 
-/** Median pitch over a whole mono buffer (2048-sample frames, 50% hop). */
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
+
+/** Median pitch over a whole mono buffer, or null when hardly any of it is voiced. */
 export function medianPitchHz(samples: Float32Array, sampleRate: number): number | null {
-  const size = 2048
-  const pitches: number[] = []
-  for (let start = 0; start + size <= samples.length; start += size / 2) {
-    const p = estimatePitchHz(samples.subarray(start, start + size), sampleRate)
-    if (p !== null) pitches.push(p)
-  }
-  if (pitches.length < 3) return null
-  pitches.sort((a, b) => a - b)
-  return pitches[Math.floor(pitches.length / 2)]
+  const voiced = trackPitch(samples, sampleRate).filter((hz) => hz !== null).sort((a, b) => a - b)
+  return voiced.length < 10 ? null : voiced[Math.floor(voiced.length / 2)]
 }
 
-/** Nearest hosted style: deep (<120 Hz) M2, male M1, higher F2, high F1. */
+/**
+ * Syllables per second of speech (pauses excluded), or null when there is too little speech.
+ * Counts loudness peaks with a dip between them, as in de Jong & Wempe's syllable-nuclei method.
+ */
+export function speakingRate(samples: Float32Array, sampleRate: number): number | null {
+  const hop = Math.round(sampleRate * 0.01)
+  const half = Math.round(sampleRate * 0.02)
+  const frames = Math.floor(samples.length / hop)
+  const db = new Float32Array(frames)
+  for (let f = 0; f < frames; f++) {
+    let sum = 0
+    const start = Math.max(0, f * hop - half)
+    const end = Math.min(samples.length, f * hop + half)
+    for (let i = start; i < end; i++) sum += samples[i] * samples[i]
+    db[f] = 10 * Math.log10(sum / (end - start) + 1e-10)
+  }
+  const sorted = [...db].sort((a, b) => a - b)
+  const loud = sorted[Math.floor(frames * 0.95)]
+  const threshold = loud - 25
+  const pitch = trackPitch(samples, sampleRate)
+
+  let syllables = 0
+  let dip = -Infinity // lowest level since the last peak
+  let peak = -Infinity
+  let speech = 0
+  let pause = 0
+  for (let f = 0; f < frames; f++) {
+    if (db[f] > threshold) { speech += 1 + (pause <= 20 ? pause : 0); pause = 0 } else if (speech) pause++
+    // A nucleus: a voiced local maximum at least 2 dB above the dips on both sides.
+    const voiced = pitch[Math.max(0, f - 2)] != null
+    if (db[f] > peak && db[f] > threshold && voiced && db[f] - dip >= 2) peak = db[f]
+    if (peak > -Infinity && peak - db[f] >= 2) { syllables++; peak = -Infinity; dip = db[f] }
+    if (peak === -Infinity) dip = dip === -Infinity ? db[f] : Math.min(dip, db[f])
+  }
+  return speech < 100 || syllables < 4 ? null : syllables / (speech / 100)
+}
+
+/** Hosted style whose own pitch is nearest. */
 export function styleForPitch(hz: number | null): SupertonicStyleId | null {
   if (hz === null) return null
-  if (hz < 120) return 'M2'
-  if (hz < 165) return 'M1'
-  if (hz < 210) return 'F2'
-  return 'F1'
+  const distance = (s: SupertonicStyleId) => Math.abs(Math.log(hz / STYLE_VOICES[s].pitchHz))
+  return [...SUPERTONIC_STYLE_IDS].sort((a, b) => distance(a) - distance(b))[0]
+}
+
+export interface VoiceMatch {
+  style: SupertonicStyleId
+  /** Pitch ratio to apply to the style's audio. */
+  pitch: number
+  /** Speaking speed to ask the TTS for. */
+  speed: number
+}
+
+/** How to make Supertonic speak like the measured voice; null when no voice was measured. */
+export function matchVoice(voice: { pitchHz?: number; rate?: number }): VoiceMatch | null {
+  const style = styleForPitch(voice.pitchHz ?? null)
+  if (!style) return null
+  const own = STYLE_VOICES[style]
+  const pitch = clamp(voice.pitchHz! / own.pitchHz, 0.8, 1.25)
+  return {
+    style,
+    // Half a semitone is not worth the processing.
+    pitch: Math.abs(pitch - 1) < 0.03 ? 1 : pitch,
+    // Square root: a 5 s sample gives a noisy rate, so go only halfway towards it.
+    speed: voice.rate ? clamp(Math.sqrt(voice.rate / own.rate), 0.85, 1.2) : 1,
+  }
 }

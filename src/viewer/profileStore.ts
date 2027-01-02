@@ -14,6 +14,7 @@ export interface ProfileStore {
   save(p: UnoSecundoProfile): Promise<void>
   putBlob(key: string, blob: Blob): Promise<void>
   getBlob(key: string): Promise<Blob | null>
+  deleteBlob(key: string): Promise<void>
   putTensor(key: string, data: ArrayBuffer): Promise<void>
   getTensor(key: string): Promise<ArrayBuffer | null>
   /** "Forget me": deletes profile, media and tensors. */
@@ -28,6 +29,7 @@ export class MemoryProfileStore implements ProfileStore {
   async save(p: UnoSecundoProfile) { this.profile = p }
   async putBlob(k: string, b: Blob) { this.blobs.set(k, b) }
   async getBlob(k: string) { return this.blobs.get(k) ?? null }
+  async deleteBlob(k: string) { this.blobs.delete(k) }
   async putTensor(k: string, d: ArrayBuffer) { this.tensors.set(k, d) }
   async getTensor(k: string) { return this.tensors.get(k) ?? null }
   async clear() { this.profile = null; this.blobs.clear(); this.tensors.clear() }
@@ -67,6 +69,7 @@ export class IdbProfileStore implements ProfileStore {
   async save(p: UnoSecundoProfile) { await tx('profile', 'readwrite', (s) => s.put(p, 'me')) }
   async putBlob(k: string, b: Blob) { await tx('blobs', 'readwrite', (s) => s.put(b, k)) }
   async getBlob(k: string) { return (await tx<Blob | undefined>('blobs', 'readonly', (s) => s.get(k))) ?? null }
+  async deleteBlob(k: string) { await tx('blobs', 'readwrite', (s) => s.delete(k)) }
   async putTensor(k: string, d: ArrayBuffer) { await tx('tensors', 'readwrite', (s) => s.put(d, k)) }
   async getTensor(k: string) { return (await tx<ArrayBuffer | undefined>('tensors', 'readonly', (s) => s.get(k))) ?? null }
   async clear() {

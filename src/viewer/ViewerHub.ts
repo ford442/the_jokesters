@@ -6,11 +6,15 @@
  * ArrayBuffer in the store under the same name:
  *   face_embedding    — who they are (recognises a returning viewer)
  *   voice_embedding   — how they sound (from the stored mic sample)
+ *   voice_clone_print — what the double's voice is cloned from (see DoubleVoice.ts)
  *   persona_embedding — what they say: one row per line, `[...facts, ...quotes]` order
  * Everything is computed and kept on this device.
  */
 import { SemanticSearch, TEXT_EMBEDDING_DIM } from '../utils/SemanticSearch'
 import { ViewerSenses, type ViewerImage } from './ViewerSenses'
+import { VOICE_PRINT, VOICE_PRINT_SOURCE } from './cloning/cloningModels'
+import type { Cloner } from './cloning/VoiceCloner'
+import { DoubleVoice } from './DoubleVoice'
 import {
   cosineSimilarity,
   FACE_DIFFERENT_BELOW,
@@ -32,6 +36,8 @@ const loadViewerEmbedder = async (): Promise<Embedder> => new (await import('./e
 
 export class ViewerHub {
   readonly senses: ViewerSenses
+  /** How the double sounds; follows whichever profile is current. */
+  readonly doubleVoice: DoubleVoice
   private profile: UnoSecundoProfile = emptyProfile()
   private listeners = new Set<(p: UnoSecundoProfile) => void>()
   private ready: Promise<void>
@@ -49,8 +55,11 @@ export class ViewerHub {
     readonly store: ProfileStore = createProfileStore(),
     senses = new ViewerSenses(),
     private readonly loadEmbedder: () => Promise<Embedder> = loadViewerEmbedder,
+    loadCloner?: () => Promise<Cloner>,
+    canClone?: () => boolean,
   ) {
     this.senses = senses
+    this.doubleVoice = new DoubleVoice(this, loadCloner, canClone)
     this.active = store
     this.ready = store
       .load()
@@ -88,17 +97,23 @@ export class ViewerHub {
     return this.enqueue(() => store.save(store === this.active ? this.profile : next))
   }
 
-  /** Record a mic sample, keep the raw audio locally, match the nearest hosted voice style. */
-  async captureVoice(ms = 5000): Promise<UnoSecundoProfile['voice']> {
+  /**
+   * Record a mic sample, keep the raw audio locally and measure the voice. Replaces an earlier
+   * sample; null (and nothing changes) when no voice was heard or the profile changed hands.
+   */
+  async captureVoice(ms = 5000): Promise<UnoSecundoProfile['voice'] | null> {
     const epoch = this.epoch
-    const { blob, pitchHz } = await this.senses.recordVoiceSample(ms)
+    const { blob, pitchHz, rate } = await this.senses.recordVoiceSample(ms)
+    if (pitchHz === null || epoch !== this.epoch) return null
     const sampleKey = `voice-${Date.now()}`
     const store = this.active
     await this.enqueue(async () => { if (epoch === this.epoch) await store.putBlob(sampleKey, blob) })
-    if (epoch !== this.epoch) return this.profile.voice
-    const voice = { pitchHz: pitchHz ?? undefined, style: styleForPitch(pitchHz) ?? undefined, sampleKey }
+    if (epoch !== this.epoch) return null
+    const old = this.profile.voice.sampleKey
+    const voice = { pitchHz, rate: rate ?? undefined, style: styleForPitch(pitchHz) ?? undefined, sampleKey }
     await this.update((p) => ProfileOps.setVoice(p, voice))
-    return this.profile.voice
+    if (old && old !== sampleKey) await this.enqueue(() => store.deleteBlob(old))
+    return voice
   }
 
   // ── Who is watching ────────────────────────────────────────────────────────────────────────
@@ -161,11 +176,27 @@ export class ViewerHub {
       const sample = await this.active.getBlob(sampleKey)
       const voice = sample && (await (await this.getEmbedder()).embedVoice(sample))
       if (voice && this.profile.voice.sampleKey === sampleKey) {
-        await this.putTensor(epoch, VOICE_EMBEDDING, voice, [voice.length], VOICE_SOURCE)
+        await this.putTensor(epoch, VOICE_EMBEDDING, voice, [voice.length], VOICE_SOURCE, sampleKey)
       }
     } catch (e) {
       console.warn('[UnoSecundo] voice embedding failed:', e)
     }
+  }
+
+  /** The stored voice print, or the one `make` finds in the stored sample (which is then stored). */
+  async voicePrint(make: (sample: Blob) => Promise<Float32Array>): Promise<Float32Array | null> {
+    const { sampleKey } = this.profile.voice
+    if (!sampleKey) return null
+    const epoch = this.epoch
+    const store = this.active
+    const ref = this.currentTensor(VOICE_PRINT, VOICE_PRINT_SOURCE)
+    const data = ref && (await store.getTensor(ref.key))
+    if (data) return new Float32Array(data)
+    const sample = await store.getBlob(sampleKey)
+    const print = sample && (await make(sample))
+    if (!print || epoch !== this.epoch || this.profile.voice.sampleKey !== sampleKey) return null
+    await this.putTensor(epoch, VOICE_PRINT, print, [print.length], VOICE_PRINT_SOURCE, sampleKey)
+    return print
   }
 
   /** Embed everything the viewer has said so far. */
@@ -205,13 +236,15 @@ export class ViewerHub {
     return this.lastFace!.vector
   }
 
-  private putTensor(epoch: number, name: string, data: Float32Array, shape: number[], source: string): Promise<void> {
+  /** `sampleKey`: the voice sample the tensor describes; it is dropped when that was replaced. */
+  private putTensor(epoch: number, name: string, data: Float32Array, shape: number[], source: string, sampleKey?: string): Promise<void> {
     const store = this.active
+    const stale = () => epoch !== this.epoch || (sampleKey !== undefined && sampleKey !== this.profile.voice.sampleKey)
     return this.enqueue(async () => {
-      if (epoch !== this.epoch) return
+      if (stale()) return
       await store.putTensor(name, data.slice().buffer)
       // The profile may have changed hands during the write; "Forget me" then clears right after us.
-      if (epoch !== this.epoch) return
+      if (stale()) return
       const ref: TensorRef = { name, shape, dtype: 'float32', key: name, source, createdAt: Date.now() }
       this.setLocal(ProfileOps.addTensorRef(this.profile, ref))
       await store.save(this.profile)
@@ -257,6 +290,7 @@ export class ViewerHub {
   }
 
   dispose(): void {
+    this.doubleVoice.dispose()
     this.releaseEmbedder()
     this.senses.dispose()
     this.listeners.clear()

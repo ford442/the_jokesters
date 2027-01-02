@@ -3,6 +3,8 @@ import { createAudioContext } from './audioContext';
 import type { SynthesisOptions, SynthesizedAudio, TtsEngine } from './AudioEngine';
 import { VisemePredictor, type Viseme } from './VisemePredictor';
 import { SUPERTONIC_NATIVE_SAMPLE_RATE } from './ttsNativeSampleRate';
+import { shiftPitch } from './pitch';
+import { voiceFor, voiceFxFor, type VoiceFx } from './voiceMap';
 
 /** Who is speaking what, so playback can drive the stage (visemes), captions and music ducking. */
 export interface UtteranceMeta {
@@ -33,11 +35,22 @@ interface QueuedPcm {
 /** Only `predictVisemes` is used (pure per call); one shared instance is fine. */
 const textVisemePredictor = new VisemePredictor();
 
+/** Speaking speed the engines use when none is given. */
+const DEFAULT_SPEED = 1.3;
+
 function cacheKey(text: string, agentId: string, options: SynthesisOptions): string {
     const steps = options.steps ?? 10;
     const seed = options.seed ?? 'r';
-    const speed = options.speed ?? 1.3;
-    return `${agentId}|${steps}|${seed}|${speed}|${text}`;
+    const speed = options.speed ?? DEFAULT_SPEED;
+    // The voice belongs in the key: a re-recorded or re-cast voice must not replay old audio.
+    return `${agentId}|${voiceFor(agentId)}|${voiceFxFor(agentId)?.id ?? ''}|${steps}|${seed}|${speed}|${text}`;
+}
+
+/** Apply an agent's voice effects to a synthesized line. */
+async function applyVoiceFx(audio: SynthesizedAudio, sampleRate: number, fx: VoiceFx): Promise<SynthesizedAudio> {
+    const converted = await fx.convert?.(audio.audioData, sampleRate);
+    if (converted) return { ...audio, ...converted };
+    return fx.pitch === 1 ? audio : { ...audio, audioData: shiftPitch(audio.audioData, sampleRate, fx.pitch) };
 }
 
 export class SpeechQueue {
@@ -243,8 +256,9 @@ export class SpeechQueue {
         if (existing) return existing;
 
         const epoch = this.cacheEpoch;
+        const fx = voiceFxFor(agentId);
         const promise = this.audioEngine
-            .synthesize(text, agentId, options)
+            .synthesize(text, agentId, fx ? { ...options, speed: (options.speed ?? DEFAULT_SPEED) * fx.speed } : options)
             .then((data) => {
                 // Stamp the exact engine sample rate at synthesis time.
                 // Relying on the engine's live sample rate at playback time is incorrect,
@@ -256,7 +270,7 @@ export class SpeechQueue {
                 if (epoch !== this.cacheEpoch) {
                     // Stale — still return data to caller of this promise, but don't keep
                 }
-                return data;
+                return fx ? applyVoiceFx(data, data.sampleRate, fx) : data;
             })
             .catch((e) => {
                 this.audioCache.delete(key);

@@ -59,7 +59,9 @@ src/
   script/                   Script Player boot path (`?mode=script`, `?script=<url>`): zod packet → episode → replayEpisode, no LLM
   viewer/                   The show's eyes/ears: ViewerSenses (webcam snap / upload / speech recognition / voice sample), ViewerHub (`callbacks.viewer`), Uno Secundo profile (zod, local IndexedDB only; `neural` = face/voice/persona embeddings)
   viewer/embeddings/        Lazy face (YuNet+SFace) + speaker (WeSpeaker) embeddings in an ORT worker; weights on `VPS_STORAGE_URL/viewer-embeddings`; missing weights = no face check, show goes on
-  app/viewerUi.ts           Viewer bar under the chat log: 📷 / 🖼 / 🎤 / 🎙 voice sample / profile meter / Forget me; mic finals send like typed chat
+  viewer/DoubleVoice.ts     How the double sounds: nearest Supertonic style + pitch/speed (`voiceFx` in audio/voiceMap.ts, applied in SpeechQueue), cloned while held
+  viewer/cloning/           Lazy OpenVoice V2 tone converter in an ORT worker; weights on `VPS_STORAGE_URL/voice-clone`; missing/slow = tuned style (docs/VOICE_CLONING_SPIKE.md)
+  app/viewerUi.ts           Viewer bar under the chat log: 📷 / 🖼 / 🎤 / 🎙 voice sample (re-record, ▶ preview; never from files) / profile meter / Forget me; mic finals send like typed chat
   Director/modes/UnoSecundoMode.ts  `uno_secundo`: cast interviews + looks at the viewer, then the viewer's double joins as a sixth speaker
   cast/defaultCast.ts       The one roster: 5 shipped agents, default-on trio, persona suffix
   personality/              Personality records: style features → brain_viz profile + 32³ seed (docs/PERSONALITY_RECORDS.md); user impersonation mode

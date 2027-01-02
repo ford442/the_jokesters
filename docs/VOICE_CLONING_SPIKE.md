@@ -74,6 +74,8 @@ range is similar to OpenVoice.
   sample; the judge compares with five other recordings of that person.
 - Three lines per voice, spoken by the production Supertonic weights. Converter input is the nearest
   style without a pitch shift; shifting first made no difference (0.312).
+- The pitch error of the converter and of the fallback is against the sample: 20 speakers and 40
+  speakers.
 - "Words wrong" is Whisper base.en word error rate: 20 speakers × 3 lines for the cloned voices, the
   4 styles × 3 lines for the plain one.
 - Similarity was computed with native ONNX Runtime, speed in the browser.

@@ -60,3 +60,26 @@ export function setVoiceOverride(agentId: string, style: SupertonicStyleId | nul
 export function voiceFor(agentId: string): string {
   return voiceOverrides.get(agentId) ?? AGENT_VOICE_MAP[agentId as AgentVoiceId] ?? agentId
 }
+
+/** What happens to an agent's lines on top of the hosted style (today: only the viewer's double). */
+export interface VoiceFx {
+  /** Changes whenever the result would sound different; part of the TTS cache key. */
+  id: string
+  /** Multiplies the requested speaking speed. */
+  speed: number
+  /** Formant-safe pitch ratio; not used for lines that `convert` handles. */
+  pitch: number
+  /** Re-voices a finished line, or resolves to null when it cannot. Never rejects. */
+  convert?: (audio: Float32Array, sampleRate: number) => Promise<{ audioData: Float32Array; sampleRate: number } | null>
+}
+
+const voiceFx = new Map<string, VoiceFx>()
+
+export function setVoiceFx(agentId: string, fx: VoiceFx | null): void {
+  if (fx) voiceFx.set(agentId, fx)
+  else voiceFx.delete(agentId)
+}
+
+export function voiceFxFor(agentId: string): VoiceFx | undefined {
+  return voiceFx.get(agentId)
+}
